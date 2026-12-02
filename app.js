@@ -4,7 +4,7 @@ let me = null, levels = [], cfg = {};
 // ===== Configuración (edita esto) =====
 const DISCORD = 'https://discord.gg/ksaPrF2Un';   // enlace al servidor de Zambrano
 const CLIENT_ID = '1577583695911719014';          // ID público de tu aplicación de Discord
-const GH_REPO = 'subzax/Zambrano-s-Server';       // usuario/repositorio de GitHub
+const GH_REPO = 'subzax/ZCL';       // usuario/repositorio de GitHub
 const GH_BRANCH = 'main';
 const WEBHOOK = '';                               // opcional: webhook de un canal de Discord para recibir los récords enviados
 // =====================================
@@ -290,8 +290,10 @@ const views = {
   },
   async login() {
     if (me) return location.hash = '#/account';
+    const back = location.origin + location.pathname.replace(/index\.html$/, '');
     app.innerHTML = `<h1>Iniciar sesión</h1><p class="sub">Entra con tu cuenta de Discord para enviar récords y ver tu perfil.</p>
-      <div class="card"><a class="btn discord" style="margin:0" href="https://discord.com/oauth2/authorize?client_id=${CLIENT_ID}&response_type=token&scope=identify&redirect_uri=${encodeURIComponent(location.origin + location.pathname)}">Continuar con Discord</a></div>`;
+      <div class="card"><a class="btn discord" style="margin:0 0 14px" href="https://discord.com/oauth2/authorize?client_id=${CLIENT_ID}&response_type=token&scope=identify&redirect_uri=${encodeURIComponent(back)}">Continuar con Discord</a>
+      <p class="sub" style="margin:0;font-size:.85rem">Si Discord da error de redirect_uri, añade exactamente esta dirección en Discord Developer Portal > OAuth2 > Redirects:<br><code>${esc(back)}</code></p></div>`;
   },
   async account() {
     if (!me) return location.hash = '#/login';
