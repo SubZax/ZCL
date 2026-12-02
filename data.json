@@ -2,8 +2,13 @@
   "owner": "859236100240048138",
   "admins": [],
   "levels": [
-    { "id": 1, "name": "Nivel de ejemplo 1", "creator": "Creador A", "gdId": "00000001", "video": "" },
-    { "id": 2, "name": "Nivel de ejemplo 2", "creator": "Creador B", "gdId": "00000002", "video": "" }
+    {
+      "id": 2,
+      "name": "Nivel de ejemplo 2",
+      "creator": "Creador B",
+      "gdId": "00000002",
+      "video": ""
+    }
   ],
   "records": [],
   "meta": {},
