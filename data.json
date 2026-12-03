@@ -1,7 +1,15 @@
 {
   "owner": "859236100240048138",
   "admins": [],
-  "levels": [],
+  "levels": [
+    {
+      "id": 1796259196152,
+      "name": "Idols",
+      "creator": "ZafkielGD",
+      "gdId": "48175126",
+      "video": "https://www.youtube.com/watch?v=DYHvODnVdkA&list=RDDYHvODnVdkA&start_radio=1"
+    }
+  ],
   "records": [],
   "meta": {},
   "profiles": {}
