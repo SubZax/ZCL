@@ -17,7 +17,15 @@
       "video": "https://www.youtube.com/watch?v=VQOJ_SZ0Nto&list=RDVQOJ_SZ0Nto&start_radio=1"
     }
   ],
-  "records": [],
+  "records": [
+    {
+      "id": 1796263544198,
+      "user": "Zambrano[GD]",
+      "level": "MikuMikuMikuMiku",
+      "percent": 100,
+      "video": ""
+    }
+  ],
   "meta": {},
   "profiles": {}
 }
