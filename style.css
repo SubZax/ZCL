@@ -132,3 +132,19 @@ a.vlink small{opacity:.7}a.vlink:hover{background:var(--cyan);color:var(--bg);te
 .chip{display:inline-flex;align-items:center;gap:6px;padding:4px 6px 4px 12px;background:rgba(10,12,28,.6);border:1px solid var(--line);border-radius:99px}
 .chip button.sm{margin:0}
 @media(max-width:640px){.lvl-admin{flex-direction:column;gap:0}.lvl-thumb{width:100%;min-height:150px}.lvl-body{padding:14px}}
+
+.rules{margin:0;padding-left:1.6em}.rules li{margin:10px 0;padding-left:6px}.rules li::marker{color:var(--gold);font-weight:900}
+
+/* Envíos, comunidad y notificaciones */
+.hright{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#bell{position:relative}
+button.bellbtn{margin:0;width:40px;height:40px;padding:0;border-radius:50%;background:var(--line);color:var(--text);display:inline-flex;align-items:center;justify-content:center;box-shadow:none}
+button.bellbtn:hover{box-shadow:none;background:var(--gold);color:#1a1400}.bellbtn::after{display:none}
+.badge{position:absolute;top:-4px;right:-4px;min-width:18px;height:18px;padding:0 5px;border-radius:99px;background:var(--red);color:#fff;font:700 .7rem/18px Rubik,sans-serif;text-align:center}
+.bellpanel{position:absolute;right:0;top:48px;width:340px;max-width:92vw;max-height:70vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.5);z-index:30;animation:pop .18s ease-out}
+.bellpanel[hidden]{display:none}.bphead{padding:12px 14px;border-bottom:1px solid var(--line)}
+.nt{padding:10px 14px;border-bottom:1px solid var(--line);font-size:.92rem}.nt:last-child{border:0}.nt.new{background:rgba(255,196,46,.08);border-left:3px solid var(--gold)}.nt small{display:block;color:var(--dim)}
+.tabs{display:flex;gap:8px;margin-bottom:14px}.tabs button{margin:0}.tabs button.alt.on{background:var(--gold);color:#1a1400}
+.rv{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}.rv select,.rv input{flex:1;min-width:160px;width:auto}.rv button{margin:0}
+.crow{grid-template-columns:168px 1fr auto}
+@media(max-width:640px){.crow{grid-template-columns:1fr auto}}
