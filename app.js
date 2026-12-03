@@ -1,155 +1,223 @@
 const $ = s => document.querySelector(s), app = $('#app');
 let me = null, levels = [], cfg = {};
-// <<STATIC-START>>
+// <<SB-START>>
 // ===== Configuración (edita esto) =====
-const DISCORD = 'https://discord.gg/ksaPrF2Un';   // enlace al servidor de Zambrano
-const CLIENT_ID = '1577583695911719014';          // ID público de tu aplicación de Discord
-const GH_REPO = 'subzax/ZCL';       // usuario/repositorio de GitHub
-const GH_BRANCH = 'main';
-const WEBHOOK = '';                               // opcional: webhook de un canal de Discord para recibir los récords enviados
+const DISCORD = 'https://discord.gg/ksaPrF2Un';  // enlace al servidor de Zambrano
+const SB = 'https://TU-PROYECTO.supabase.co';    // Project URL de Supabase
+const KEY = 'TU_CLAVE_PUBLICA';                  // clave pública ("anon" o "publishable") de Supabase
 // =====================================
-// Sin servidor: los datos viven en data.json (en este repositorio). Los admins lo editan con la API de GitHub y un token.
-let DB = null, S = JSON.parse(localStorage.getItem('session') || 'null');
+const SITE = location.origin + location.pathname.replace(/index\.html$/, '');
+let S = JSON.parse(localStorage.getItem('sb') || 'null'), DB = null, DBt = 0, loginError = '';
 const norm = x => String(x ?? '').trim().toLowerCase();
 const points = pos => Math.round(100 * Math.pow(0.94, pos - 1) * 100) / 100;
-const rl = r => norm(r.level);
-const loadDB = async () => DB ||= await (await fetch('data.json', { cache: 'no-cache' })).json();
-const isAdmin = () => !!S && !!DB && (DB.owner === S.id || (DB.admins || []).includes(S.id));
-const b64 = s => { let o = ''; new TextEncoder().encode(s).forEach(b => o += String.fromCharCode(b)); return btoa(o); };
-const unb64 = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\n/g, '')), c => c.charCodeAt(0)));
-const chkVideo = v => { if (v && !/^https?:\/\//.test(v)) throw new Error('El enlace debe empezar por https://'); };
-
-async function discordReturn() { // vuelta del login de Discord (flujo implícito, sin secreto)
-  const p = new URLSearchParams(location.hash.slice(1));
-  if (!p.get('access_token')) return;
-  try {
-    const u = await (await fetch('https://discord.com/api/users/@me', { headers: { Authorization: `Bearer ${p.get('access_token')}` } })).json();
-    if (u.id) { S = { id: u.id, name: String(u.global_name || u.username).slice(0, 30) }; localStorage.setItem('session', JSON.stringify(S)); }
-  } catch {}
-  history.replaceState(null, '', location.pathname + '#/account');
-}
-
-async function commit(fn, msg) { // lee data.json de GitHub, aplica el cambio y lo guarda (todos los cambios son commits)
-  const tk = localStorage.getItem('ghtoken');
-  if (!tk) throw new Error('Falta el token de GitHub. Añádelo en el Panel Admin.');
-  const url = `https://api.github.com/repos/${GH_REPO}/contents/data.json`, h = { Authorization: `Bearer ${tk}`, Accept: 'application/vnd.github+json' };
-  const r = await fetch(`${url}?ref=${GH_BRANCH}`, { headers: h, cache: 'no-store' });
-  if (!r.ok) throw new Error([401, 403, 404].includes(r.status) ? 'Token de GitHub no válido o sin permiso sobre este repositorio.' : `No se pudo leer data.json (${r.status}).`);
-  const f = await r.json(), db = JSON.parse(unb64(f.content));
-  fn(db);
-  const w = await fetch(url, { method: 'PUT', headers: h, body: JSON.stringify({ message: msg, branch: GH_BRANCH, sha: f.sha, content: b64(JSON.stringify(db, null, 2)) }) });
-  if (!w.ok) throw new Error(`No se pudo guardar en GitHub (${w.status}).`);
-  DB = db; return { ok: true };
-}
-
-const board = db => {
-  const t = {}, get = n => (t[norm(n)] ||= { name: n, levelPts: 0, levels: [], progress: [] });
-  db.levels.forEach((l, i) => db.records.filter(r => rl(r) === norm(l.name)).forEach(r => {
-    const p = get(r.user), pc = r.percent ?? 100, e = { id: l.id, name: l.name, position: i + 1, percent: pc, points: pc === 100 ? points(i + 1) : 0, video: r.video, rid: r.id };
-    if (pc === 100) { p.levels.push(e); p.levelPts += e.points; } else p.progress.push(e);
-  }));
-  Object.values(db.meta || {}).forEach(m => { if (m.bonus) get(m.name); });
-  return Object.entries(t).map(([k, p]) => {
-    const m = (db.meta || {})[k] || {}, lp = Math.round(p.levelPts * 100) / 100, bonus = m.bonus || 0;
-    return { ...p, avatar: ((db.profiles || {})[k] || {}).avatar || '', levelPts: lp, bonus, title: m.title || '', points: Math.round((lp + bonus) * 100) / 100 };
-  }).sort((a, b) => b.points - a.points || a.name.localeCompare(b.name)).map((p, i) => ({ ...p, rank: i + 1 }));
+const enc = encodeURIComponent;
+const fmt = d => new Date(d).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' });
+const friendly = e => {
+  const m = String(e.message || '');
+  if (m.startsWith('COOLDOWN:')) return `Solo puedes enviar 1 nivel cada 2 horas. Espera ${Math.ceil(+m.split(':')[1] / 60)} min.`;
+  if (m.startsWith('BANNED|')) { const [, u, ...r] = m.split('|'); return `Estás baneado ${u ? 'hasta ' + fmt(u) : 'de forma permanente'}. Razón: ${r.join('|')}`; }
+  if (e.code === '23505') return 'Ya existe un registro igual.';
+  if (e.code === '42501' || /row-level security/i.test(m)) return 'No tienes permiso para hacer esto.';
+  if (e.code === '23514') return 'Algún dato no es válido. Revisa los campos.';
+  if (e.code === 'PGRST301' || /jwt/i.test(m)) return 'Tu sesión caducó. Vuelve a iniciar sesión.';
+  return m || 'Error inesperado.';
 };
+const b64j = s => JSON.parse(decodeURIComponent(escape(atob(s.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(s.length / 4) * 4, '=')))));
 
-const A = fn => x => { if (!isAdmin()) throw new Error('Solo administradores.'); return fn(x); };
-const H = {
-  'GET config': () => ({ discordLogin: true }),
-  'GET me': () => S ? { id: S.id, username: S.name, role: isAdmin() ? 'admin' : 'user', owner: DB.owner === S.id } : null,
-  'GET levels': () => DB.levels.map((l, i) => ({ ...l, position: i + 1, points: points(i + 1),
-    victors: DB.records.filter(r => rl(r) === norm(l.name)).map(r => ({ id: r.id, user: r.user, video: r.video, percent: r.percent ?? 100, avatar: ((DB.profiles || {})[norm(r.user)] || {}).avatar || '' })).sort((a, b) => b.percent - a.percent) })),
-  'GET leaderboard': () => board(DB).map(({ progress, ...p }) => ({ ...p, levels: p.levels.length })),
-  'GET players': x => {
-    const b = board(DB), i = b.findIndex(p => norm(p.name) === x.key), pr = (DB.profiles || {})[x.key] || {};
-    const p = b[i] || { name: x.name, avatar: pr.avatar || '', levelPts: 0, bonus: 0, title: ((DB.meta || {})[x.key] || {}).title || '', points: 0, levels: [], progress: [] };
-    return { ...p, rank: i < 0 ? null : i + 1, role: null, owner: false, profile: { bio: pr.bio || '', links: pr.links || {} } };
-  },
-  'GET records': () => [],
-  'POST logout': () => { localStorage.removeItem('session'); S = null; return { ok: true }; },
-  'POST records': async x => { // envía el récord a un canal de Discord para que un admin lo revise
-    if (!S) throw new Error('Inicia sesión primero.');
-    if (!WEBHOOK) throw new Error('El envío automático no está activado. Envía tu récord por Discord a un admin.');
-    const { level = '', video = '', notes = '' } = x.body;
-    if (!level.trim()) throw new Error('Escribe el nombre del nivel.');
-    if (!/^https?:\/\//.test(video)) throw new Error('Añade un enlace de vídeo válido (https://...).');
-    const r = await fetch(WEBHOOK, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allowed_mentions: { parse: [] },
-      content: `**Nuevo récord**\nJugador: ${S.name} (ID ${S.id})\nNivel: ${level.slice(0, 60)}\nVídeo: ${video}\nNotas: ${String(notes).slice(0, 300)}` }) });
-    if (!r.ok) throw new Error('No se pudo enviar el récord.');
-    return { ok: true };
-  },
-  'POST levels': A(x => {
-    const { name, creator = '', gdId = '', video = '', position } = x.body;
-    if (!name) throw new Error('El nombre es obligatorio.'); chkVideo(video);
-    return commit(db => { const i = Math.min(Math.max((parseInt(position) || db.levels.length + 1) - 1, 0), db.levels.length); db.levels.splice(i, 0, { id: Date.now(), name, creator, gdId, video }); }, 'Añadir nivel: ' + name);
-  }),
-  'PUT levels/move': A(x => commit(db => {
-    const i = db.levels.findIndex(l => String(l.id) === x.id); if (i < 0) throw new Error('Nivel no encontrado.');
-    const [l] = db.levels.splice(i, 1); db.levels.splice(Math.min(Math.max((parseInt(x.body.position) || 1) - 1, 0), db.levels.length), 0, l);
-  }, 'Mover nivel')),
-  'DELETE levels': A(x => commit(db => { db.levels = db.levels.filter(l => String(l.id) !== x.id); }, 'Eliminar nivel')),
-  'POST levels/victors': A(x => {
-    const user = String(x.body.user || '').trim().slice(0, 30), percent = Math.round(+x.body.percent), video = String(x.body.video || '').trim().slice(0, 300);
-    if (!user) throw new Error('Escribe el nombre del jugador.');
-    if (!(percent >= 1 && percent <= 100)) throw new Error('El porcentaje debe estar entre 1 y 100.'); chkVideo(video);
-    return commit(db => {
-      const l = db.levels.find(v => String(v.id) === x.id); if (!l) throw new Error('Nivel no encontrado.');
-      db.records = db.records.filter(r => !(norm(r.user) === norm(user) && rl(r) === norm(l.name)));
-      db.records.push({ id: Date.now(), user, level: l.name, percent, video });
-    }, 'Añadir victor: ' + user);
-  }),
-  'PUT records': A(x => {
-    const b = x.body, user = String(b.user || '').trim().slice(0, 30), percent = Math.round(+b.percent), video = String(b.video || '').trim().slice(0, 300);
-    if (!user) throw new Error('Escribe el nombre del jugador.');
-    if (!(percent >= 1 && percent <= 100)) throw new Error('El porcentaje debe estar entre 1 y 100.'); chkVideo(video);
-    return commit(db => {
-      const r = db.records.find(q => String(q.id) === x.id), l = db.levels.find(v => String(v.id) === String(b.levelId));
-      if (!r) throw new Error('Victor no encontrada.'); if (!l) throw new Error('Nivel no válido.');
-      if (db.records.some(q => q !== r && norm(q.user) === norm(user) && rl(q) === norm(l.name))) throw new Error('Ese jugador ya tiene este nivel registrado.');
-      Object.assign(r, { user, percent, video, level: l.name });
-    }, 'Editar victor de ' + user);
-  }),
-  'DELETE records': A(x => commit(db => { db.records = db.records.filter(r => String(r.id) !== x.id); }, 'Quitar victor')),
-  'PUT players/admin': A(x => commit(db => {
-    const bonus = Math.round((+x.body.bonus || 0) * 100) / 100; if (Math.abs(bonus) > 100000) throw new Error('Puntos fuera de rango.');
-    (db.meta ||= {})[x.key] = { name: x.name, bonus, title: String(x.body.title || '').trim().slice(0, 30) };
-  }, 'Puntos de ' + x.name)),
-  'PUT players/profile': A(x => {
-    const links = {};
-    for (const k of Object.keys(socials)) { const v = String((x.body.links || {})[k] || '').trim(); if (!v) continue; if (!/^https:\/\/\S{3,200}$/.test(v)) throw new Error(`El enlace de ${k} debe empezar por https://`); links[k] = v; }
-    const avatar = String(x.body.avatar || '').trim(); if (avatar && !/^https:\/\/\S{3,300}$/.test(avatar)) throw new Error('La foto debe ser un enlace https://');
-    return commit(db => { (db.profiles ||= {})[x.key] = { bio: String(x.body.bio || '').slice(0, 300), links, avatar }; }, 'Perfil de ' + x.name);
-  }),
-  'PUT admins': x => { // solo el propietario
-    if (!S || DB.owner !== S.id) throw new Error('Solo el propietario puede cambiar admins.');
-    const ids = String(x.body.ids || '').split(/[\s,]+/).filter(i => /^\d{5,25}$/.test(i));
-    return commit(db => { db.admins = ids; }, 'Actualizar admins');
+function authReturn() { // vuelta del login de Discord a través de Supabase
+  const p = new URLSearchParams(location.hash.slice(1));
+  if (p.get('access_token')) {
+    S = { access_token: p.get('access_token'), refresh_token: p.get('refresh_token'), expires_at: +p.get('expires_at') || Math.floor(Date.now() / 1000) + (+p.get('expires_in') || 3600) };
+    localStorage.setItem('sb', JSON.stringify(S));
+    history.replaceState(null, '', location.pathname + '#/account');
+  } else if (p.get('error_description')) {
+    loginError = p.get('error_description').replace(/\+/g, ' ');
+    history.replaceState(null, '', location.pathname + '#/login');
   }
+}
+async function token() {
+  if (!S) return null;
+  if (S.expires_at - 60 > Date.now() / 1000) return S.access_token;
+  try {
+    const r = await fetch(`${SB}/auth/v1/token?grant_type=refresh_token`, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: S.refresh_token }) });
+    if (!r.ok) throw 0;
+    const d = await r.json();
+    S = { access_token: d.access_token, refresh_token: d.refresh_token, expires_at: d.expires_at || Math.floor(Date.now() / 1000) + d.expires_in };
+    localStorage.setItem('sb', JSON.stringify(S)); return S.access_token;
+  } catch { S = null; localStorage.removeItem('sb'); return null; }
+}
+async function rest(path, o = {}) {
+  const t = await token(), h = { apikey: KEY, 'Content-Type': 'application/json', ...(t ? { Authorization: `Bearer ${t}` } : {}), ...(o.headers || {}) };
+  let r;
+  try { r = await fetch(`${SB}/rest/v1/${path}`, { method: o.method || 'GET', headers: h, body: o.body === undefined ? undefined : JSON.stringify(o.body) }); }
+  catch { throw new Error('No se pudo conectar con la base de datos.'); }
+  const txt = await r.text(), d = txt ? JSON.parse(txt) : null;
+  if (!r.ok) throw new Error(friendly(d || {}));
+  return d;
+}
+async function loadMe() {
+  const t = await token(); if (!t) return null;
+  const id = b64j(t.split('.')[1]).sub, [pr] = await rest(`profiles?select=id,username&id=eq.${id}`);
+  if (!pr) return null;
+  const [ad] = await rest(`admins?select=is_owner&user_id=eq.${id}`);
+  return { id, username: pr.username, role: ad ? 'admin' : 'user', owner: !!ad?.is_owner };
+}
+const inv = () => { DB = null; };
+const loadDB = async () => {
+  if (DB && Date.now() - DBt < 15000) return DB;
+  const [levels, records, meta, admins] = await Promise.all([rest('levels?select=*&order=pos.asc,id.asc'), rest('records_pub?select=*&limit=5000'), rest('player_meta?select=*'), rest('admins?select=user_id,is_owner')]);
+  DB = { levels, records, meta, admins }; DBt = Date.now(); return DB;
+};
+const lv = l => ({ id: l.id, name: l.name, creator: l.creator || '', gdId: l.gd_id || '', video: l.video || '' });
+const board = db => {
+  const meta = Object.fromEntries(db.meta.map(m => [m.key, m])), t = {}, get = (n, av) => (t[norm(n)] ||= { name: n, avatar: av || '', levelPts: 0, levels: [], progress: [] });
+  db.levels.forEach((l, i) => db.records.filter(r => r.level_id === l.id).forEach(r => {
+    const p = get(r.player, r.avatar_url), e = { id: l.id, name: l.name, position: i + 1, percent: r.percent, points: r.percent === 100 ? points(i + 1) : 0, video: r.video || '', rid: r.id };
+    if (r.percent === 100) { p.levels.push(e); p.levelPts += e.points; } else p.progress.push(e); // solo el 100% da puntos
+  }));
+  db.meta.forEach(m => { if (Number(m.bonus)) get(m.name); });
+  return Object.entries(t).map(([k, p]) => {
+    const m = meta[k] || {}, lp = Math.round(p.levelPts * 100) / 100, bonus = Number(m.bonus) || 0;
+    return { ...p, levelPts: lp, bonus, title: m.title || '', points: Math.round((lp + bonus) * 100) / 100 };
+  }).sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
+};
+const ranked = db => board(db).filter(p => p.points > 0).map((p, i) => ({ ...p, rank: i + 1 })); // sin puntos no aparecen en el leaderboard
+const A = fn => x => { if (me?.role !== 'admin') throw new Error('Solo administradores.'); return fn(x); };
+const min = { Prefer: 'return=minimal' }, up = { Prefer: 'resolution=merge-duplicates,return=minimal' };
+const need = () => { if (!me) throw new Error('Inicia sesión primero.'); };
+const chkVideo = v => { if (v && !/^https?:\/\//.test(v)) throw new Error('El enlace debe empezar por https://'); };
+const order = async ids => rest('rpc/set_level_order', { method: 'POST', body: { ids } });
+const review = (table, extra) => A(async x => {
+  const { action, note = '', levelId } = x.body, [s] = await rest(`${table}?select=*,profiles(username)&id=eq.${x.id}`);
+  if (!s) throw new Error('Envío no encontrado.');
+  const patch = { mod_note: String(note).trim().slice(0, 300) || s.mod_note };
+  if (action === 'accepted' || action === 'rejected') { patch.status = action; patch.reviewed_by = me.id; }
+  if (action === 'accepted' && extra && levelId) await rest('records?on_conflict=level_id,player_lc', { method: 'POST', headers: up, body: { level_id: +levelId, player: s.profiles.username, percent: 100, video: s.video } });
+  await rest(`${table}?id=eq.${x.id}`, { method: 'PATCH', headers: min, body: patch });
+  inv(); return { ok: true };
+});
+
+const H = {
+  'GET me': () => me,
+  'GET levels': async () => { const db = await loadDB(); return db.levels.map((l, i) => ({ ...lv(l), position: i + 1, points: points(i + 1),
+    victors: db.records.filter(r => r.level_id === l.id).map(r => ({ id: r.id, user: r.player, video: r.video || '', percent: r.percent, avatar: r.avatar_url || '' })).sort((a, b) => b.percent - a.percent) })); },
+  'GET leaderboard': async () => ranked(await loadDB()).map(({ progress, ...p }) => ({ ...p, levels: p.levels.length })),
+  'GET search': async x => { // busca perfiles aunque no tengan puntos
+    const q = x.key.replace(/[*%_,()\\]/g, '');
+    if (!q) return [];
+    const db = await loadDB(), lead = ranked(db), out = {};
+    (await rest(`profiles?select=username,username_lc,avatar_url&username_lc=like.*${enc(q)}*&order=username.asc&limit=30`)).forEach(p => { out[p.username_lc] = { name: p.username, avatar: p.avatar_url || '', points: 0, rank: null, levels: 0 }; });
+    board(db).filter(p => norm(p.name).includes(q)).forEach(p => { const k = norm(p.name), r = lead.findIndex(l => norm(l.name) === k);
+      out[k] = { name: out[k]?.name || p.name, avatar: out[k]?.avatar || p.avatar, points: p.points, rank: r < 0 ? null : r + 1, levels: p.levels.length, title: p.title }; });
+    return Object.values(out).sort((a, b) => b.points - a.points || a.name.localeCompare(b.name)).slice(0, 30);
+  },
+  'GET players': async x => {
+    const db = await loadDB(), full = board(db), i = full.findIndex(p => norm(p.name) === x.key), r = ranked(db).findIndex(p => norm(p.name) === x.key);
+    const [pr] = await rest(`profiles?select=id,username,avatar_url,bio,links&username_lc=eq.${enc(x.key)}`);
+    if (i < 0 && !pr) throw new Error('Jugador no encontrado.');
+    const m = db.meta.find(q => q.key === x.key), ad = pr && db.admins.find(a => a.user_id === pr.id);
+    const p = full[i] || { name: x.name, avatar: '', levelPts: 0, bonus: 0, title: m?.title || '', points: 0, levels: [], progress: [] };
+    return { ...p, name: pr?.username || p.name, avatar: pr?.avatar_url || p.avatar, rank: r < 0 ? null : r + 1, role: ad ? 'admin' : pr ? 'user' : null, owner: !!ad?.is_owner, profile: { bio: pr?.bio || '', links: pr?.links || {} } };
+  },
+  'POST logout': () => { localStorage.removeItem('sb'); S = null; return { ok: true }; },
+  'PUT profile': async x => {
+    need(); const b = x.body, patch = {};
+    if (b.bio !== undefined) patch.bio = String(b.bio).slice(0, 300);
+    if (b.links) { patch.links = {}; for (const k of Object.keys(socials)) { const v = String(b.links[k] || '').trim(); if (!v) continue; if (!/^https:\/\/\S{3,200}$/.test(v)) throw new Error(`El enlace de ${socials[k]} debe empezar por https://`); patch.links[k] = v; } }
+    if (b.avatar !== undefined) patch.avatar_url = b.avatar || null;
+    await rest(`profiles?id=eq.${me.id}`, { method: 'PATCH', headers: min, body: patch }); inv(); return { ok: true };
+  },
+  // --- Envíos de récords ---
+  'POST submissions': async x => {
+    need(); const level = String(x.body.level || '').trim().slice(0, 60), video = String(x.body.video || '').trim();
+    if (!level) throw new Error('Escribe el nombre del nivel.');
+    if (!/^https?:\/\//.test(video)) throw new Error('Añade un enlace de vídeo válido (https://...).');
+    await rest('submissions', { method: 'POST', headers: min, body: { user_id: me.id, level_name: level, video: video.slice(0, 300), notes: String(x.body.notes || '').slice(0, 300) } }); return { ok: true };
+  },
+  'GET submissions': x => !me ? [] : x.id === 'pending' ? rest('submissions?select=*,profiles(username)&status=eq.pending&order=created_at.asc') : rest(`submissions?select=*&user_id=eq.${me.id}&order=created_at.desc&limit=30`),
+  'PUT submissions': review('submissions', true),
+  // --- Envíos de niveles ---
+  'POST lvsubs': async x => {
+    need(); const b = x.body, name = String(b.name || '').trim().slice(0, 60), creator = String(b.creator || '').trim().slice(0, 60), gd = String(b.gdId || '').trim(), video = String(b.video || '').trim();
+    if (!name || !creator) throw new Error('Escribe el nombre y el creador del nivel.');
+    if (!/^\d{1,12}$/.test(gd)) throw new Error('El ID del nivel debe ser numérico.');
+    if (video && !/^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//.test(video)) throw new Error('El vídeo debe ser un enlace de YouTube.');
+    await rest('level_submissions', { method: 'POST', headers: min, body: { user_id: me.id, name, creator, gd_id: gd, video, difficulty: b.difficulty } }); return { ok: true };
+  },
+  'GET lvsubs': x => x.id === 'accepted' ? rest('level_submissions?select=*,profiles(username)&status=eq.accepted&order=approved_at.desc&limit=200')
+    : !me ? [] : x.id === 'pending' ? rest('level_submissions?select=*,profiles(username)&status=eq.pending&order=created_at.asc')
+    : rest(`level_submissions?select=*&user_id=eq.${me.id}&order=created_at.desc&limit=20`),
+  'PUT lvsubs': review('level_submissions', false),
+  'DELETE lvsubs': A(x => rest(`level_submissions?id=eq.${x.id}`, { method: 'DELETE' })),
+  // --- Notificaciones y baneos ---
+  'GET notifications': () => me ? rest('notifications?select=*&order=created_at.desc&limit=30') : [],
+  'PUT notifications': () => rest(`notifications?user_id=eq.${me.id}&is_read=eq.false`, { method: 'PATCH', headers: min, body: { is_read: true } }),
+  'GET bans': x => !me ? [] : x.id === 'mine' ? rest(`bans?select=*&user_id=eq.${me.id}&lifted_at=is.null&order=created_at.desc`)
+    : rest('bans?select=*,profiles(username)&lifted_at=is.null&order=created_at.desc'),
+  'POST bans': A(async x => {
+    const { username = '', hours = 0, reason = '' } = x.body, [p] = await rest(`profiles?select=id&username_lc=eq.${enc(norm(username))}`);
+    if (!p) throw new Error('No existe ningún usuario con ese nombre.');
+    if (!reason.trim()) throw new Error('Escribe la razón del baneo.');
+    await rest('bans', { method: 'POST', headers: min, body: { user_id: p.id, reason: reason.trim().slice(0, 300), ends_at: hours ? new Date(Date.now() + hours * 3600e3).toISOString() : null, banned_by: me.id } }); return { ok: true };
+  }),
+  'PUT bans': A(x => rest(`bans?id=eq.${x.id}`, { method: 'PATCH', headers: min, body: { lifted_at: new Date().toISOString() } })),
+  'PUT admins': async x => { await rest('rpc/set_admin', { method: 'POST', body: { p_username: x.body.username, p_make: !!x.body.make } }); inv(); return { ok: true }; },
+  // --- Lista de demons (admins) ---
+  'POST levels': A(async x => {
+    const { name, creator = '', gdId = '', video = '', position } = x.body;
+    if (!name) throw new Error('El nombre es obligatorio.'); chkVideo(video); inv(); const db = await loadDB();
+    const [row] = await rest('levels', { method: 'POST', headers: { Prefer: 'return=representation' }, body: { name, creator, gd_id: String(gdId).replace(/\D/g, ''), video, pos: db.levels.length + 1 } });
+    const ids = db.levels.map(l => l.id); ids.splice(Math.min(Math.max((parseInt(position) || ids.length + 1) - 1, 0), ids.length), 0, row.id);
+    await order(ids); inv(); return { ok: true };
+  }),
+  'PUT levels/move': A(async x => {
+    inv(); const ids = (await loadDB()).levels.map(l => l.id), i = ids.findIndex(v => String(v) === x.id);
+    if (i < 0) throw new Error('Nivel no encontrado.');
+    const [id] = ids.splice(i, 1); ids.splice(Math.min(Math.max((parseInt(x.body.position) || 1) - 1, 0), ids.length), 0, id);
+    await order(ids); inv(); return { ok: true };
+  }),
+  'DELETE levels': A(async x => { await rest(`levels?id=eq.${x.id}`, { method: 'DELETE' }); inv(); return { ok: true }; }),
+  'POST levels/victors': A(async x => {
+    const player = String(x.body.user || '').trim().slice(0, 30), percent = Math.round(+x.body.percent), video = String(x.body.video || '').trim().slice(0, 300);
+    if (!player) throw new Error('Escribe el nombre del jugador.');
+    if (!(percent >= 1 && percent <= 100)) throw new Error('El porcentaje debe estar entre 1 y 100.'); chkVideo(video);
+    await rest('records?on_conflict=level_id,player_lc', { method: 'POST', headers: up, body: { level_id: +x.id, player, percent, video } }); inv(); return { ok: true };
+  }),
+  'PUT records': A(async x => {
+    const b = x.body, player = String(b.user || '').trim().slice(0, 30), percent = Math.round(+b.percent), video = String(b.video || '').trim().slice(0, 300);
+    if (!player) throw new Error('Escribe el nombre del jugador.');
+    if (!(percent >= 1 && percent <= 100)) throw new Error('El porcentaje debe estar entre 1 y 100.'); chkVideo(video);
+    try { await rest(`records?id=eq.${x.id}`, { method: 'PATCH', headers: min, body: { player, level_id: +b.levelId, percent, video } }); }
+    catch (e) { throw new Error(/igual/.test(e.message) ? 'Ese jugador ya tiene este nivel registrado.' : e.message); }
+    inv(); return { ok: true };
+  }),
+  'DELETE records': A(async x => { await rest(`records?id=eq.${x.id}`, { method: 'DELETE' }); inv(); return { ok: true }; }),
+  'PUT players/admin': A(async x => {
+    const bonus = Math.round((+x.body.bonus || 0) * 100) / 100;
+    await rest('player_meta?on_conflict=key', { method: 'POST', headers: up, body: { key: x.key, name: x.name, bonus, title: String(x.body.title || '').trim().slice(0, 30) } }); inv(); return { ok: true };
+  })
 };
 const api = async (url, method = 'GET', body = {}) => {
-  await loadDB();
   const [, a, b, c] = url.split('?')[0].split('/'), name = decodeURIComponent(b || '');
   const h = H[`${method} ${a}${c ? '/' + c : ''}`];
-  if (!h) throw new Error('Esta acción no está disponible en la versión de GitHub Pages.');
+  if (!h) throw new Error('Acción no disponible.');
   return h({ id: b, name, key: norm(name), body });
 };
-// <<STATIC-END>>
+// <<SB-END>>
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ytId = u => (String(u).match(/(?:v=|youtu\.be\/|embed\/)([\w-]{11})/) || [])[1];
 const thumb = l => ytId(l.video) ? `style="background-image:url(https://img.youtube.com/vi/${ytId(l.video)}/mqdefault.jpg)"` : '';
-const status = { pending: 'Pendiente', approved: 'Aprobado', rejected: 'Rechazado' };
+const status = { pending: 'Pendiente', approved: 'Aprobado', accepted: 'Aceptado', rejected: 'Rechazado' };
 
 const avatar = (p, big) => p.avatar ? `<img class="av${big ? ' big' : ''}" src="${esc(p.avatar)}" alt="">` : `<div class="av${big ? ' big' : ''}">${esc((p.name || '?')[0].toUpperCase())}</div>`;
 const prof = n => `#/player/${encodeURIComponent(n)}`;
 const socials = { youtube: 'YouTube', twitter: 'X / Twitter', twitch: 'Twitch', tiktok: 'TikTok', instagram: 'Instagram' };
-const resize = f => new Promise((ok, no) => { const i = new Image(); i.onload = () => { const c = document.createElement('canvas'), s = Math.min(i.width, i.height); c.width = c.height = 200;
-  c.getContext('2d').drawImage(i, (i.width - s) / 2, (i.height - s) / 2, s, s, 0, 0, 200, 200); ok(c.toDataURL('image/jpeg', .85)); }; i.onerror = no; i.src = URL.createObjectURL(f); });
+const resize = f => new Promise((ok, no) => { const i = new Image(); i.onload = () => { const c = document.createElement('canvas'), s = Math.min(i.width, i.height); c.width = c.height = 96;
+  c.getContext('2d').drawImage(i, (i.width - s) / 2, (i.height - s) / 2, s, s, 0, 0, 96, 96); ok(c.toDataURL('image/jpeg', .75)); }; i.onerror = no; i.src = URL.createObjectURL(f); });
 
 function profileHTML(p) {
-  const links = Object.entries(p.profile?.links || {}).map(([k, v]) => `<a class="tag" href="${esc(v)}" target="_blank" rel="noopener nofollow">${socials[k] || k}</a>`).join(' ');
+  const links = Object.entries(p.profile?.links || {}).filter(([, v]) => /^https:\/\//.test(v)).map(([k, v]) => `<a class="tag" href="${esc(v)}" target="_blank" rel="noopener nofollow">${socials[k] || k}</a>`).join(' ');
   const lv = l => `<div><a href="#/level/${l.id}">#${l.position} ${esc(l.name)}</a> <span class="tag">${l.percent === 100 ? l.points + ' pts' : l.percent + '%'}</span> ${l.video ? `<a href="${esc(l.video)}" target="_blank" rel="noopener">vídeo</a>` : ''} ${me?.role === 'admin' && l.rid ? `<button class="sm alt" data-edv="${l.rid}">Editar</button>` : ''}</div>`;
   return `<div class="card prof">${avatar(p, 1)}<div><h1 style="margin:0">${esc(p.name)}</h1>
     <p class="sub" style="margin:2px 0 8px">${p.rank ? `Top #${p.rank} · ` : ''}${p.points} puntos ${p.title ? `<span class="tag approved">${esc(p.title)}</span>` : ''} ${p.owner ? '<span class="tag pending">Owner</span>' : p.role === 'admin' ? '<span class="tag pending">Admin</span>' : ''}</p>
@@ -206,7 +274,7 @@ const profileForm = p => `<h2>Editar perfil</h2><form class="card" id="pf"><labe
 
 function nav() {
   const h = location.hash || '#/';
-  const l = [['#/', 'Lista'], ['#/leaderboard', 'Jugadores'], ['#/submit', 'Enviar récord'], ['#/rules', 'Normas']];
+  const l = [['#/', 'Lista'], ['#/community', 'Community levels'], ['#/leaderboard', 'Jugadores'], ['#/submit', 'Envíos'], ['#/rules', 'Reglas']];
   if (me?.role === 'admin') l.push(['#/admin', 'Admin']);
   $('#nav').innerHTML = l.map(([u, t]) => `<a href="${u}" class="${h === u ? 'on' : ''}">${t}</a>`).join('')
     + `<a href="${DISCORD}" target="_blank" rel="noopener">Discord</a>`
@@ -216,7 +284,7 @@ function nav() {
 const views = {
   async list() {
     app.innerHTML = `<h1>Community Demonlist</h1><p class="sub">Niveles completados por miembros del servidor</p>
-      <div class="toolbar"><input id="q" placeholder="Buscar nivel" aria-label="Buscar"><a class="btn discord" style="margin:0" href="${DISCORD}" target="_blank" rel="noopener">Unirse al Discord</a></div><div id="rows"></div>`;
+      <div class="toolbar"><input id="q" placeholder="Buscar nivel" aria-label="Buscar"></div><div id="rows"></div>`;
     const draw = () => {
       const q = $('#q').value.toLowerCase();
       $('#rows').innerHTML = levels.filter(l => l.name.toLowerCase().includes(q)).map(l =>
@@ -238,76 +306,121 @@ const views = {
   async leaderboard() {
     const p = await api('/leaderboard');
     app.innerHTML = `<h1>Leaderboard</h1><p class="sub">Los jugadores con mejores estadísticas</p>
-      <div class="toolbar"><input id="q" placeholder="Buscar jugador" aria-label="Buscar jugador" autocomplete="off"></div>
-      <div class="card"><table><tr><th>#</th><th>Jugador</th><th>Niveles</th><th>Puntos</th></tr><tbody id="tb"></tbody></table></div>`;
-    const draw = () => {
-      const q = $('#q').value.toLowerCase(), rows = p.filter(x => x.name.toLowerCase().includes(q));
-      $('#tb').innerHTML = rows.map(x => `<tr><td>${x.rank}</td><td><a class="pl" href="${prof(x.name)}">${avatar(x)}${esc(x.name)}</a> ${x.title ? `<span class="tag approved">${esc(x.title)}</span>` : ''}</td><td>${x.levels}</td><td>${x.points}</td></tr>`).join('')
-        || '<tr><td colspan="4">No se encontró ningún jugador.</td></tr>';
-      return rows;
+      <div class="toolbar"><input id="q" placeholder="Buscar jugador o perfil" aria-label="Buscar jugador" autocomplete="off"></div><div id="res"></div>`;
+    const table = rows => `<div class="card"><table><tr><th>#</th><th>Jugador</th><th>Niveles</th><th>Puntos</th></tr>${rows.map(x => `<tr><td>${x.rank ?? '—'}</td><td><a class="pl" href="${prof(x.name)}">${avatar(x)}${esc(x.name)}</a> ${x.title ? `<span class="tag approved">${esc(x.title)}</span>` : ''}</td><td>${x.levels}</td><td>${x.points}</td></tr>`).join('') || '<tr><td colspan="4">No se encontró ningún perfil.</td></tr>'}</table></div>`;
+    let t;
+    const draw = async () => {
+      const q = $('#q').value.trim();
+      if (!q) { $('#res').innerHTML = table(p); return; }
+      try { const r = await api('/search/' + enc(q)); if ($('#q').value.trim() === q) $('#res').innerHTML = table(r); } catch (er) { $('#res').innerHTML = `<p class="msg">${esc(er.message)}</p>`; }
     };
-    $('#q').oninput = draw;
-    $('#q').onkeydown = e => { if (e.key === 'Enter') { const r = draw(); if (r[0]) location.hash = prof(r[0].name); } };
+    $('#q').oninput = () => { clearTimeout(t); t = setTimeout(draw, 250); };
+    $('#q').onkeydown = async e => { if (e.key === 'Enter' && $('#q').value.trim()) { const r = await api('/search/' + enc($('#q').value.trim())); if (r[0]) location.hash = prof(r[0].name); } };
     draw();
   },
   async player(name) {
     let p;
-    try { p = await api('/players/' + encodeURIComponent(name)); } catch { return app.innerHTML = '<h1>Jugador no encontrado</h1><a href="#/leaderboard">Ver jugadores</a>'; }
+    try { p = await api('/players/' + enc(name)); } catch { return app.innerHTML = '<h1>Jugador no encontrado</h1><a href="#/leaderboard">Ver jugadores</a>'; }
     app.innerHTML = `<a href="#/leaderboard">← Jugadores</a>` + profileHTML(p) + (me?.role !== 'admin' ? '' : `<h2>Administrar jugador</h2><form class="card" id="ap"><div class="grid">
       <div><label>Puntos extra (pueden ser negativos)</label><input name="bonus" type="number" step="0.01" value="${p.bonus}"></div>
-      <div><label>Título o rango</label><input name="title" maxlength="30" value="${esc(p.title)}" placeholder="Ej: Moderador, Leyenda"></div></div><button>Guardar</button><div class="msg" id="am"></div></form>`)
-      + (me?.role === 'admin' ? profileForm(p) : '');
-    $('#pf')?.addEventListener('submit', async e => {
-      e.preventDefault(); const f = e.target;
-      try { await api(`/players/${encodeURIComponent(p.name)}/profile`, 'PUT', { avatar: f.avatar.value, bio: f.bio.value, links: Object.fromEntries(Object.keys(socials).map(k => [k, f[k].value])) }); views.player(p.name); } catch (er) { $('#pfm').textContent = er.message; }
-    });
-    $('#rolebtn')?.addEventListener('click', async () => { try { await api(`/players/${encodeURIComponent(p.name)}/role`, 'PUT', { admin: p.role !== 'admin' }); views.player(p.name); } catch (er) { alert(er.message); } });
+      <div><label>Título o rango</label><input name="title" maxlength="30" value="${esc(p.title)}" placeholder="Ej: Moderador, Leyenda"></div></div><button>Guardar</button><div class="msg" id="am"></div></form>`);
     $('#ap')?.addEventListener('submit', async e => {
       e.preventDefault(); const f = e.target;
-      try { await api(`/players/${encodeURIComponent(p.name)}/admin`, 'PUT', { bonus: +f.bonus.value, title: f.title.value }); views.player(p.name); } catch (er) { $('#am').textContent = er.message; }
+      try { await api(`/players/${enc(p.name)}/admin`, 'PUT', { bonus: +f.bonus.value, title: f.title.value }); views.player(p.name); } catch (er) { $('#am').textContent = er.message; }
     });
   },
   async submit() {
-    if (!me) return app.innerHTML = '<h1>Enviar récord</h1><p class="sub">Necesitas una cuenta para enviar un récord.</p><a class="btn" href="#/login">Iniciar sesión</a>';
-    app.innerHTML = `<h1>Enviar récord</h1><p class="sub">Un moderador lo revisará antes de añadirlo a la lista.</p><form class="card" id="f">
-      <label>Nombre del nivel</label><input id="lv" maxlength="60" required list="lvs" placeholder="Escribe el nombre del nivel"><datalist id="lvs">${levels.map(l => `<option value="${esc(l.name)}">`).join('')}</datalist>
-      <label>Enlace del vídeo</label><input id="vd" placeholder="https://youtube.com/..." required>
-      <label>Notas (opcional)</label><textarea id="nt" rows="3" maxlength="300"></textarea><button>Enviar récord</button><div class="msg" id="m"></div></form>`;
-    $('#f').onsubmit = async e => {
-      e.preventDefault();
-      try { await api('/records', 'POST', { level: $('#lv').value, video: $('#vd').value, notes: $('#nt').value }); $('#m').className = 'msg ok'; $('#m').textContent = 'Récord enviado. Queda pendiente de revisión.'; $('#lv').value = $('#vd').value = $('#nt').value = ''; }
-      catch (er) { $('#m').className = 'msg'; $('#m').textContent = er.message; }
+    if (!me) return app.innerHTML = '<h1>Envíos</h1><p class="sub">Necesitas iniciar sesión para enviar récords y niveles.</p><a class="btn" href="#/login">Iniciar sesión</a>';
+    const ban = (await api('/bans/mine')).find(b => !b.ends_at || new Date(b.ends_at) > new Date());
+    const diffs = ['Auto', 'Easy', 'Normal', 'Hard', 'Harder', 'Insane', 'Easy Demon', 'Medium Demon', 'Hard Demon', 'Insane Demon', 'Extreme Demon'];
+    let tab = 'rec';
+    const draw = () => {
+      app.innerHTML = `<h1>Envíos</h1><p class="sub">Envía tus récords y tus niveles a los admins.</p>
+        ${ban ? `<div class="card" style="border-color:var(--red)"><b>Estás baneado ${ban.ends_at ? 'hasta ' + fmt(ban.ends_at) : 'de forma permanente'}.</b><br>Razón: ${esc(ban.reason)}</div>` : ''}
+        <div class="tabs"><button class="alt${tab === 'rec' ? ' on' : ''}" data-t="rec">Enviar récord</button><button class="alt${tab === 'lvl' ? ' on' : ''}" data-t="lvl">Enviar nivel</button></div>
+        ${tab === 'rec' ? `<form class="card" id="f"><label>Nombre del nivel</label><input name="lv" maxlength="60" required list="lvs" placeholder="Escribe el nombre del nivel"><datalist id="lvs">${levels.map(l => `<option value="${esc(l.name)}">`).join('')}</datalist>
+          <label>Enlace del vídeo</label><input name="vd" placeholder="https://youtube.com/..." required><label>Notas (opcional)</label><textarea name="nt" rows="3" maxlength="300"></textarea>
+          <button>Enviar récord</button><div class="msg" id="m"></div></form>`
+        : `<form class="card" id="f"><p class="sub" style="margin:0 0 4px">Solo puedes enviar 1 nivel cada 2 horas.</p><div class="grid">
+          <div><label>Nombre del nivel</label><input name="nm" maxlength="60" required></div><div><label>Creador</label><input name="cr" maxlength="60" required></div>
+          <div><label>ID del nivel</label><input name="gd" inputmode="numeric" pattern="[0-9]{1,12}" required></div>
+          <div><label>Dificultad</label><select name="df">${diffs.map(d => `<option>${d}</option>`).join('')}</select></div></div>
+          <label>Vídeo de YouTube (opcional)</label><input name="vd" placeholder="https://youtube.com/..."><button>Enviar nivel</button><div class="msg" id="m"></div></form>`}`;
+      app.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tab = b.dataset.t; draw(); });
+      $('#f').onsubmit = async e => {
+        e.preventDefault(); const f = e.target, btn = f.querySelector('button'), m = $('#m'); btn.disabled = true; m.className = 'msg'; m.textContent = '';
+        try {
+          if (tab === 'rec') await api('/submissions', 'POST', { level: f.lv.value, video: f.vd.value, notes: f.nt.value });
+          else await api('/lvsubs', 'POST', { name: f.nm.value, creator: f.cr.value, gdId: f.gd.value, video: f.vd.value, difficulty: f.df.value });
+          m.className = 'msg ok'; m.textContent = 'Enviado. Un admin lo revisará y te avisaremos en las notificaciones.'; f.reset();
+        } catch (er) { m.textContent = er.message; }
+        btn.disabled = false;
+      };
     };
+    draw();
+  },
+  async community() {
+    const L = await api('/lvsubs/accepted');
+    app.innerHTML = `<h1>Community Levels</h1><p class="sub">Niveles enviados por jugadores y aprobados por los admins</p>
+      ${L.map(l => `<div class="row crow"><a class="thumb" ${thumb(l)} ${l.video ? `href="${esc(l.video)}" target="_blank" rel="noopener nofollow"` : ''}>${ytId(l.video) ? '' : 'Sin vídeo'}</a>
+        <div><h3>${esc(l.name)}</h3><small>por ${esc(l.creator)} · ID ${esc(l.gd_id)} · enviado por <a href="${prof(l.profiles?.username)}">${esc(l.profiles?.username)}</a></small></div>
+        <div class="pts"><span class="tag approved">${esc(l.difficulty)}</span>${me?.role === 'admin' ? ` <button class="sm ghost" data-rmc="${l.id}">Quitar</button>` : ''}</div></div>`).join('') || '<div class="card">Todavía no hay niveles aprobados.</div>'}`;
+    app.querySelectorAll('[data-rmc]').forEach(b => b.onclick = async () => { if (await confirmBox('¿Quitar este nivel de Community Levels?', 'Quitar')) { await api('/lvsubs/' + b.dataset.rmc, 'DELETE'); views.community(); } });
   },
   async rules() {
-    app.innerHTML = `<h1>Normas</h1><div class="card"><ul>
+    app.innerHTML = `<h1>Reglas</h1><div class="card"><ol class="rules">
       <li>Solo se aceptan niveles completados por miembros del servidor de Discord.</li>
       <li>El vídeo debe mostrar el nivel completo, con la pantalla de completion.</li>
       <li>No se permiten hacks, bots ni cheats.</li>
       <li>Si un moderador lo pide, el jugador debe enviar evidencia extra de la completition.</li>
-      <li>Debes de tener el Cheat Indicator siempre activado, en caso de que no, tu completition será ignorada.</li></ul>
-      <a class="btn discord" href="${DISCORD}" target="_blank" rel="noopener">Hablar con un moderador en Discord</a></div>`;
+      <li>Debes de tener el Cheat Indicator siempre activado, en caso de que no, tu completition será ignorada.</li></ol></div>`;
   },
   async login() {
     if (me) return location.hash = '#/account';
-    const back = location.origin + location.pathname.replace(/index\.html$/, '');
-    app.innerHTML = `<h1>Iniciar sesión</h1><p class="sub">Entra con tu cuenta de Discord para enviar récords y ver tu perfil.</p>
-      <div class="card"><a class="btn discord" style="margin:0 0 14px" href="https://discord.com/oauth2/authorize?client_id=${CLIENT_ID}&response_type=token&scope=identify&redirect_uri=${encodeURIComponent(back)}">Continuar con Discord</a>
-      <p class="sub" style="margin:0;font-size:.85rem">Si Discord da error de redirect_uri, añade exactamente esta dirección en Discord Developer Portal > OAuth2 > Redirects:<br><code>${esc(back)}</code></p></div>`;
+    app.innerHTML = `<h1>Iniciar sesión</h1><p class="sub">Entra con tu cuenta de Discord para enviar récords y niveles, y tener tu perfil.</p>${loginError ? `<p class="msg">${esc(loginError)}</p>` : ''}
+      <div class="card"><a class="btn discord" style="margin:0" href="${SB}/auth/v1/authorize?provider=discord&redirect_to=${enc(SITE)}">Continuar con Discord</a></div>`;
   },
   async account() {
     if (!me) return location.hash = '#/login';
-    const p = await api('/players/' + encodeURIComponent(me.username));
-    app.innerHTML = profileHTML(p) + `<div class="card">Tu perfil usa tu nombre de Discord. Para cambiar tu foto, tu nota o tus redes, pídeselo a un admin en <a href="${DISCORD}" target="_blank" rel="noopener">el Discord</a>.</div><button id="out" class="ghost">Cerrar sesión</button>`;
-    $('#out').onclick = async () => { if (!await confirmBox('¿Quieres cerrar sesión?', 'Cerrar sesión')) return; await api('/logout', 'POST'); me = null; location.hash = '#/'; nav(); };
+    const [p, subs, lsubs] = await Promise.all([api('/players/' + enc(me.username)), api('/submissions/mine'), api('/lvsubs/mine')]);
+    const pr = p.profile || {}; let newAv;
+    const st = s => `<span class="tag ${s === 'accepted' ? 'approved' : s}">${status[s]}</span>`;
+    const mine = [...subs.map(s => ({ t: 'Récord', n: s.level_name, s })), ...lsubs.map(s => ({ t: 'Nivel', n: s.name, s }))];
+    app.innerHTML = profileHTML(p) + `<h2>Editar perfil</h2><form class="card" id="ep"><label>Foto de perfil</label>
+      <div class="prof" id="avrow">${avatar(p)}<input type="file" id="fi" accept="image/*" style="width:auto"><button type="button" class="ghost sm" id="rmav" style="margin:0">Quitar foto</button></div>
+      <label>Nota del perfil</label><textarea name="bio" rows="3" maxlength="300">${esc(pr.bio)}</textarea>
+      ${Object.entries(socials).map(([k, n]) => `<label>${n}</label><input name="${k}" placeholder="https://..." value="${esc(pr.links?.[k])}">`).join('')}
+      <button>Guardar perfil</button><div class="msg" id="pm2"></div></form>
+      <h2>Mis envíos</h2><div class="card">${mine.map(({ t, n, s }) => `<div>${t}: ${esc(n)} ${st(s.status)} ${s.mod_note ? `<small>— ${esc(s.mod_note)}</small>` : ''}</div>`).join('') || 'Todavía no enviaste nada.'}</div>
+      <button id="out" class="ghost">Cerrar sesión</button>`;
+    const prev = () => $('#avrow').firstElementChild.outerHTML = newAv ? `<img class="av" src="${newAv}" alt="">` : avatar({ name: me.username });
+    $('#fi').onchange = async e => { if (e.target.files[0]) { try { newAv = await resize(e.target.files[0]); prev(); } catch { $('#pm2').textContent = 'No se pudo leer la imagen.'; } } };
+    $('#rmav').onclick = () => { newAv = ''; prev(); };
+    $('#ep').onsubmit = async e => {
+      e.preventDefault(); const f = e.target;
+      try {
+        await api('/profile', 'PUT', { bio: f.bio.value, avatar: newAv, links: Object.fromEntries(Object.keys(socials).map(k => [k, f[k].value])) });
+        await views.account(); $('#pm2').className = 'msg ok'; $('#pm2').textContent = 'Perfil guardado.';
+      } catch (er) { $('#pm2').textContent = er.message; }
+    };
+    $('#out').onclick = async () => { if (!await confirmBox('¿Quieres cerrar sesión?', 'Cerrar sesión')) return; await api('/logout', 'POST'); me = null; location.hash = '#/'; nav(); refreshBell(); };
   },
   async admin() {
     if (me?.role !== 'admin') return app.innerHTML = '<h1>Acceso denegado</h1>';
-    const pend = await api('/records/pending');
-    const lname = r => r.level || levels.find(x => x.id === r.levelId)?.name || '?';
-    app.innerHTML = `<h1>Panel de administración</h1><h2>Conexión con GitHub</h2><form class="card" id="tk"><p class="sub" style="margin:0 0 6px">Para guardar cambios hace falta un token de GitHub con permiso <b>Contents: Read and write</b> solo sobre este repositorio. Se guarda únicamente en este navegador.</p>
-      <input name="t" type="password" placeholder="github_pat_..." value="${esc(localStorage.getItem('ghtoken') || '')}"><button>Guardar token</button><div class="msg" id="tkm"></div></form>
-      ${me?.owner ? `<h2>Administradores</h2><form class="card" id="ad"><label>IDs de Discord de los admins (separados por comas)</label><input name="ids" value="${esc((DB.admins || []).join(', '))}"><button>Guardar admins</button><div class="msg" id="adm"></div></form>` : ''}
+const [pend, lpend, bansAll] = await Promise.all([api('/submissions/pending'), api('/lvsubs/pending'), api('/bans/active')]);
+    const bans = bansAll.filter(b => !b.ends_at || new Date(b.ends_at) > new Date());
+    const act = `<input data-note placeholder="Nota para el jugador (opcional)" maxlength="300"><button class="sm" data-act="accepted">Aceptar</button><button class="sm ghost" data-act="rejected">Rechazar</button><button class="sm alt" data-act="note">Enviar nota</button>`;
+    app.innerHTML = `<h1>Panel de administración</h1>
+      <h2>Récords pendientes (${pend.length})</h2>${pend.map(s => `<div class="card" data-s="${s.id}"><b><a href="${prof(s.profiles?.username)}">${esc(s.profiles?.username)}</a></b> → ${esc(s.level_name)} · <a href="${esc(s.video)}" target="_blank" rel="noopener nofollow">vídeo</a>
+        ${s.notes ? `<div class="sub" style="margin:4px 0 0">Nota del jugador: ${esc(s.notes)}</div>` : ''}${s.mod_note ? `<div class="sub" style="margin:4px 0 0">Tu nota: ${esc(s.mod_note)}</div>` : ''}
+        <div class="rv"><select data-lv>${levels.map(l => `<option value="${l.id}" ${norm(l.name) === norm(s.level_name) ? 'selected' : ''}>#${l.position} ${esc(l.name)}</option>`).join('')}<option value="">(no añadir a la lista)</option></select>${act}</div></div>`).join('') || '<div class="card">No hay récords pendientes.</div>'}
+      <h2>Niveles enviados pendientes (${lpend.length})</h2>${lpend.map(l => `<div class="card" data-l="${l.id}"><b>${esc(l.name)}</b> por ${esc(l.creator)} · ID ${esc(l.gd_id)} · ${esc(l.difficulty)} · enviado por <a href="${prof(l.profiles?.username)}">${esc(l.profiles?.username)}</a>
+        ${l.video ? `· <a href="${esc(l.video)}" target="_blank" rel="noopener nofollow">vídeo</a>` : ''}${l.mod_note ? `<div class="sub" style="margin:4px 0 0">Tu nota: ${esc(l.mod_note)}</div>` : ''}<div class="rv">${act}</div></div>`).join('') || '<div class="card">No hay niveles pendientes.</div>'}
+      <h2>Baneos</h2><form class="card" id="bn"><div class="grid"><div><label>Usuario (nombre de perfil)</label><input name="u" required></div>
+        <div><label>Duración</label><select name="h"><option value="1">1 hora</option><option value="24">1 día</option><option value="168">7 días</option><option value="720">30 días</option><option value="">Permanente</option></select></div></div>
+        <label>Razón</label><input name="r" required maxlength="300"><button>Banear</button><div class="msg" id="bnm"></div></form>
+      <div class="card">${bans.map(b => `<div class="chip" style="margin:0 8px 8px 0"><b>${esc(b.profiles?.username)}</b> ${b.ends_at ? 'hasta ' + fmt(b.ends_at) : 'permanente'} · ${esc(b.reason)}<button class="sm alt" data-unban="${b.id}">Quitar baneo</button></div>`).join('') || 'No hay baneos activos.'}</div>
+      ${me?.owner ? `<h2>Administradores</h2><form class="card" id="ad"><label>Nombre de perfil</label><input name="u" required><button>Dar rango admin</button> <button type="button" class="alt" id="adx">Quitar rango admin</button><div class="msg" id="adm"></div></form>` : ''}
       <h2>Añadir jugador a un nivel</h2><form class="card" id="pl"><div class="grid"><div><label>Nivel</label><select name="levelId">${levels.map(l => `<option value="${l.id}">#${l.position} ${esc(l.name)}</option>`).join('')}</select></div>
       <div><label>Jugador</label><input name="user" required maxlength="30"></div><div><label>Porcentaje</label><input name="percent" type="number" min="1" max="100" value="100" required></div>
       <div><label>Vídeo (opcional)</label><input name="video" placeholder="https://..."></div></div><button>Añadir jugador</button><div class="msg" id="pm"></div></form>
@@ -319,25 +432,32 @@ const views = {
           <div><button class="sm" data-mv="${l.id}">Mover</button><button class="sm ghost" data-del="${l.id}">Eliminar</button></div></div>
           <div class="lvl-vic">${l.victors.map(v => `<div class="chip"><a href="${prof(v.user)}">${esc(v.user)}</a> <span class="tag ${v.percent === 100 ? 'approved' : 'pending'}">${v.percent}%</span><button class="sm alt" data-edv="${v.id}">Editar</button><button class="sm ghost" data-rm="${v.id}">Quitar</button></div>`).join('') || '<span class="sub" style="margin:0">Todavía sin victors</span>'}</div></div></section>`).join('') || '<div class="card">Todavía no hay niveles en la lista.</div>'}`;
     const reload = async () => { levels = await api('/levels'); views.admin(); };
-    app.querySelectorAll('[data-a]').forEach(b => b.onclick = async () => { await api(`/records/${b.dataset.id}/${b.dataset.a}`, 'POST'); reload(); });
+    app.querySelectorAll('[data-s] [data-act], [data-l] [data-act]').forEach(b => b.onclick = async () => {
+      const box = b.closest('[data-s],[data-l]'), rec = !!box.dataset.s, note = box.querySelector('[data-note]').value;
+      if (b.dataset.act === 'note' && !note.trim()) return alert('Escribe la nota primero.');
+      try { await api(`/${rec ? 'submissions' : 'lvsubs'}/${box.dataset.s || box.dataset.l}`, 'PUT', { action: b.dataset.act, note, levelId: box.querySelector('[data-lv]')?.value }); reload(); } catch (er) { alert(er.message); }
+    });
+    app.querySelectorAll('[data-unban]').forEach(b => b.onclick = async () => { try { await api('/bans/' + b.dataset.unban, 'PUT'); reload(); } catch (er) { alert(er.message); } });
     app.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => { await api('/records/' + b.dataset.rm, 'DELETE'); reload(); });
     app.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (confirm('¿Eliminar este nivel de la lista?')) { await api('/levels/' + b.dataset.del, 'DELETE'); reload(); } });
     app.querySelectorAll('[data-mv]').forEach(b => b.onclick = async () => { const p = prompt('Nueva posición:'); if (p) { await api(`/levels/${b.dataset.mv}/move`, 'PUT', { position: +p }); reload(); } });
     $('#pl').onsubmit = async e => { e.preventDefault(); const f = e.target; try { await api(`/levels/${f.levelId.value}/victors`, 'POST', { user: f.user.value, percent: +f.percent.value, video: f.video.value }); reload(); } catch (er) { $('#pm').textContent = er.message; } };
-    $('#tk').onsubmit = e => { e.preventDefault(); localStorage.setItem('ghtoken', e.target.t.value.trim()); $('#tkm').className = 'msg ok'; $('#tkm').textContent = 'Token guardado en este navegador.'; };
-    $('#ad')?.addEventListener('submit', async e => { e.preventDefault(); try { await api('/admins', 'PUT', { ids: e.target.ids.value }); $('#adm').className = 'msg ok'; $('#adm').textContent = 'Admins actualizados.'; } catch (er) { $('#adm').textContent = er.message; } });
+    $('#bn').onsubmit = async e => { e.preventDefault(); const f = e.target; try { await api('/bans', 'POST', { username: f.u.value, hours: f.h.value ? +f.h.value : 0, reason: f.r.value }); reload(); } catch (er) { $('#bnm').textContent = er.message; } };
+    const setAdmin = async make => { const f = $('#ad'); try { await api('/admins', 'PUT', { username: f.u.value, make }); $('#adm').className = 'msg ok'; $('#adm').textContent = 'Listo.'; } catch (er) { $('#adm').className = 'msg'; $('#adm').textContent = er.message; } };
+    $('#ad')?.addEventListener('submit', e => { e.preventDefault(); setAdmin(true); });
+    $('#adx')?.addEventListener('click', () => setAdmin(false));
     $('#nl').onsubmit = async e => { e.preventDefault(); const f = e.target; await api('/levels', 'POST', Object.fromEntries(['name', 'position', 'creator', 'gdId', 'video'].map(k => [k, f[k].value]))); reload(); };
   }
 };
 
 async function route() {
   const [, r, rawId] = (location.hash || '#/').slice(1).split('/'), id = decodeURIComponent(rawId || '');
-  const view = { '': 'list', level: 'level', leaderboard: 'leaderboard', submit: 'submit', rules: 'rules', login: 'login', player: 'player', account: 'account', admin: 'admin' }[r || ''] || 'list';
-  try { levels = await api('/levels'); await views[view](id); } catch (e) { if (/Inicia sesión/.test(e.message)) { me = null; nav(); return location.hash = '#/login'; } app.innerHTML = `<p class="msg">${esc(e.message)}</p>`; }
+  const view = { '': 'list', level: 'level', leaderboard: 'leaderboard', submit: 'submit', rules: 'rules', login: 'login', player: 'player', account: 'account', admin: 'admin', community: 'community' }[r || ''] || 'list';
+  try { levels = await api('/levels'); await views[view](id); } catch (e) { if (/inicia(r)? sesión/i.test(e.message)) { me = null; nav(); return location.hash = '#/login'; } app.innerHTML = `<p class="msg">${esc(e.message)}</p>`; }
   app.classList.remove('in'); void app.offsetWidth; app.classList.add('in'); nav(); window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', route);
-(async () => { await discordReturn(); try { await loadDB(); me = await api('/me'); cfg = await api('/config'); } catch {} route(); })();
+(async () => { authReturn(); try { me = await loadMe(); } catch {} route(); refreshBell(); })();
 
 // Efecto de parallax del fondo con el ratón
 const art = document.querySelector('.bg-art');
@@ -345,3 +465,21 @@ if (art && !matchMedia('(prefers-reduced-motion: reduce)').matches)
   addEventListener('pointermove', e => { art.style.setProperty('--px', ((e.clientX / innerWidth - .5) * -26) + 'px'); art.style.setProperty('--py', ((e.clientY / innerHeight - .5) * -26) + 'px'); });
 
 app.addEventListener('click', e => { const b = e.target.closest('[data-edv]'); if (b) editVictor(+b.dataset.edv); });
+
+// Campana de notificaciones
+const bellIcon = '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 22a2.5 2.5 0 0 0 2.4-1.8h-4.8A2.5 2.5 0 0 0 12 22zm7-6.5V11a7 7 0 0 0-5.5-6.8V3.5a1.5 1.5 0 0 0-3 0v.7A7 7 0 0 0 5 11v4.5L3 17.5V19h18v-1.5z"/></svg>';
+async function refreshBell() {
+  const el = $('#bell'); if (!el) return;
+  if (!me) { el.innerHTML = ''; return; }
+  let list; try { list = await api('/notifications'); } catch { return; }
+  const n = list.filter(x => !x.is_read).length;
+  el.innerHTML = `<button class="bellbtn" aria-label="Notificaciones">${bellIcon}${n ? `<span class="badge">${n > 9 ? '9+' : n}</span>` : ''}</button>
+    <div class="bellpanel" hidden><div class="bphead"><b>Notificaciones</b></div>${list.map(x => `<div class="nt${x.is_read ? '' : ' new'}"><b>${esc(x.title)}</b><div>${esc(x.body)}</div><small>${fmt(x.created_at)}</small></div>`).join('') || '<div class="nt">No tienes notificaciones.</div>'}</div>`;
+  const panel = el.querySelector('.bellpanel');
+  el.querySelector('.bellbtn').onclick = async e => {
+    e.stopPropagation(); panel.hidden = !panel.hidden;
+    if (!panel.hidden && n) { try { await api('/notifications', 'PUT'); el.querySelector('.badge')?.remove(); } catch {} }
+  };
+}
+document.addEventListener('click', e => { const p = document.querySelector('.bellpanel'); if (p && !p.hidden && !e.target.closest('#bell')) p.hidden = true; });
+setInterval(() => { if (!document.hidden && me && document.querySelector('.bellpanel')?.hidden !== false) refreshBell(); }, 60000);
