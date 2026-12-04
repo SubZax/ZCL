@@ -116,7 +116,7 @@ const clv = b => {
 };
 const order = async ids => rest('rpc/set_level_order', { method: 'POST', body: { ids } });
 const review = (table, extra) => A(async x => {
-  const { action, note = '', levelId } = x.body, [s] = await rest(`${table}?select=*,profiles(username)&id=eq.${x.id}`);
+  const { action, note = '', levelId } = x.body, [s] = await rest(`${table}?select=*,profiles!user_id(username)&id=eq.${x.id}`);
   if (!s) throw new Error('Envío no encontrado.');
   const patch = { mod_note: String(note).trim().slice(0, 300) || s.mod_note };
   if (action === 'accepted' || action === 'rejected') { patch.status = action; patch.reviewed_by = me.id; }
@@ -166,7 +166,7 @@ const H = {
     if (!(percent >= 1 && percent <= 100)) throw new Error('El porcentaje debe estar entre 1 y 100.');
     await rest('submissions', { method: 'POST', headers: min, body: { user_id: me.id, percent, level_name: level, video: video.slice(0, 300), notes: String(x.body.notes || '').slice(0, 300) } }); return { ok: true };
   },
-  'GET submissions': x => !me ? [] : x.id === 'pending' ? rest('submissions?select=*,profiles(username)&status=eq.pending&order=created_at.asc') : rest(`submissions?select=*&user_id=eq.${me.id}&order=created_at.desc&limit=30`),
+  'GET submissions': x => !me ? [] : x.id === 'pending' ? rest('submissions?select=*,profiles!user_id(username)&status=eq.pending&order=created_at.asc') : rest(`submissions?select=*&user_id=eq.${me.id}&order=created_at.desc&limit=30`),
   'PUT submissions': review('submissions', true),
   // --- Envíos de niveles ---
   'POST lvsubs': async x => {
@@ -176,8 +176,8 @@ const H = {
     if (video && !/^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//.test(video)) throw new Error('El vídeo debe ser un enlace de YouTube.');
     await rest('level_submissions', { method: 'POST', headers: min, body: { user_id: me.id, name, creator, gd_id: gd, video, difficulty: b.difficulty } }); return { ok: true };
   },
-  'GET lvsubs': x => x.id === 'accepted' ? rest('level_submissions?select=*,profiles(username)&status=eq.accepted&order=approved_at.desc&limit=200')
-    : !me ? [] : x.id === 'pending' ? rest('level_submissions?select=*,profiles(username)&status=eq.pending&order=created_at.asc')
+  'GET lvsubs': x => x.id === 'accepted' ? rest('level_submissions?select=*,profiles!user_id(username)&status=eq.accepted&order=approved_at.desc&limit=200')
+    : !me ? [] : x.id === 'pending' ? rest('level_submissions?select=*,profiles!user_id(username)&status=eq.pending&order=created_at.asc')
     : rest(`level_submissions?select=*&user_id=eq.${me.id}&order=created_at.desc&limit=20`),
   'PUT lvsubs': review('level_submissions', false),
   'DELETE lvsubs': A(x => rest(`level_submissions?id=eq.${x.id}`, { method: 'DELETE' })),
@@ -185,7 +185,7 @@ const H = {
   'GET notifications': () => me ? rest('notifications?select=*&order=created_at.desc&limit=30') : [],
   'PUT notifications': () => rest(`notifications?user_id=eq.${me.id}&is_read=eq.false`, { method: 'PATCH', headers: min, body: { is_read: true } }),
   'GET bans': x => !me ? [] : x.id === 'mine' ? rest(`bans?select=*&user_id=eq.${me.id}&lifted_at=is.null&order=created_at.desc`)
-    : rest('bans?select=*,profiles(username)&lifted_at=is.null&order=created_at.desc'),
+    : rest('bans?select=*,profiles!user_id(username)&lifted_at=is.null&order=created_at.desc'),
   'POST bans': A(async x => {
     const { username = '', hours = 0, reason = '' } = x.body, [p] = await rest(`profiles?select=id&username_lc=eq.${enc(norm(username))}`);
     if (!p) throw new Error('No existe ningún usuario con ese nombre.');
