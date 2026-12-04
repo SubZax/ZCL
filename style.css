@@ -148,3 +148,43 @@ button.bellbtn:hover{box-shadow:none;background:var(--gold);color:#1a1400}.bellb
 .rv{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}.rv select,.rv input{flex:1;min-width:160px;width:auto}.rv button{margin:0}
 .crow{grid-template-columns:168px 1fr auto}
 @media(max-width:640px){.crow{grid-template-columns:1fr auto}}
+
+/* Compatibilidad con Safari y navegadores más antiguos */
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+.bg,.modal{top:0;right:0;bottom:0;left:0}.bg-art::before{top:0;right:0;bottom:0;left:0}
+.modal{-webkit-backdrop-filter:blur(3px)}
+@supports not (aspect-ratio:16/9){iframe{height:56vw;max-height:480px}}
+
+/* Campana: bolita de avisos */
+button.bellbtn{overflow:visible}
+.badge{position:absolute;top:-5px;right:-5px;box-sizing:border-box;min-width:20px;height:20px;padding:0 4px;border:2px solid var(--panel);border-radius:99px;background:var(--red);color:#fff;font:700 .68rem/16px Rubik,sans-serif;text-align:center;pointer-events:none}
+
+/* Móvil */
+@media(max-width:640px){
+  html{font-size:15px}
+  header{padding:8px 12px;gap:6px 10px}
+  .brand{font-size:.95rem;gap:8px}.cube{width:24px;height:24px}
+  .hright{display:contents}
+  #bell{order:2}
+  nav{order:3;flex:0 0 100%;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+  nav::-webkit-scrollbar{display:none}
+  nav a{white-space:nowrap;padding:6px 10px;font-size:.86rem}
+  main{padding:16px 12px 44px}
+  h1{font-size:1.55rem}h2{font-size:1.15rem;margin:22px 0 8px}.sub{margin-bottom:16px}
+  .card{padding:14px}
+  .row{grid-template-columns:44px 1fr auto;gap:0 10px;padding:10px 12px 10px 0}
+  .rank{font-size:1.3rem}.row h3{font-size:1rem}.pts{padding-right:0;font-size:.85rem}
+  .prof{gap:12px}.av.big{width:72px;height:72px;font-size:1.8rem}.prof h1{font-size:1.4rem}
+  .victors{grid-template-columns:1fr}
+  table{font-size:.88rem}td,th{padding:8px 6px}
+  .toolbar{flex-wrap:wrap}.tabs button{flex:1}
+  .rv input,.rv select{min-width:100%}
+  button,.btn{padding:9px 14px}
+  .bellpanel{position:fixed;left:8px;right:8px;top:54px;width:auto;max-width:none;max-height:calc(100vh - 70px)}
+  .nt{padding:12px 14px;font-size:1rem;line-height:1.4;overflow-wrap:anywhere}
+  .modal{align-items:flex-start;padding:12px}
+  .grid{gap:0}
+  .crow{grid-template-columns:96px 1fr;gap:10px;padding:8px}
+  .crow .thumb{display:flex;width:96px;height:54px;font-size:.7rem}
+  .crow .pts{grid-column:1/-1;text-align:left}
+}
