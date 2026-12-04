@@ -3,7 +3,7 @@ let me = null, levels = [], cfg = {};
 // <<SB-START>>
 // ===== Configuración (edita esto) =====
 const DISCORD = 'https://discord.gg/ksaPrF2Un';  // enlace al servidor de Zambrano
-const SB = 'https://iioqkbuujignkjkuuqbt.supabase.co';    // Project URL de Supabase
+const SB = 'sb_publishable_ykqIfgtaoWzBgEwlU_fQ9Q_dUaIIeR7';    // Project URL de Supabase
 const KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imlpb3FrYnV1amlnbmtqa3V1cWJ0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzMjk5NTcsImV4cCI6MjExMTkwNTk1N30.isaeqmgV0mNE_gRkat0NgO_QGrW67GK4xDIu19H_dm8';                  // clave pública ("anon" o "publishable") de Supabase
 // =====================================
 const SITE = location.origin + location.pathname.replace(/index\.html$/, '');
