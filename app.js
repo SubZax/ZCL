@@ -3,8 +3,10 @@ let me = null, levels = [], cfg = {};
 // <<SB-START>>
 // ===== Configuración (edita esto) =====
 const DISCORD = 'https://discord.gg/ksaPrF2Un';  // enlace al servidor de Zambrano
-const SB = 'https://iioqkbuujignkjkuuqbt.supabase.co';    // Project URL de Supabase
-const KEY = 'sb_publishable_ykqIfgtaoWzBgEwlU_fQ9Q_dUaIIeR7';                  // clave pública ("anon" o "publishable") de Supabase
+const SB_URL = 'https://iioqkbuujignkjkuuqbt.supabase.co';   // Project URL de Supabase
+const KEY_RAW = 'sb_publishable_WGAB2TZZe1ZaKIczz1YDtg_C2j6o0qG';                    // clave pública ("anon" o "publishable") de Supabase
+const SB = SB_URL.trim().replace(/\/+$/, '').replace(/\/(rest|auth)\/v1.*$/, ''); // quita barras o rutas sobrantes
+const KEY = KEY_RAW.trim();
 // =====================================
 const SITE = location.origin + location.pathname.replace(/index\.html$/, '');
 let S = JSON.parse(localStorage.getItem('sb') || 'null'), DB = null, DBt = 0, loginError = '';
