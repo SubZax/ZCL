@@ -3,7 +3,7 @@ let me = null, levels = [], cfg = {};
 // <<SB-START>>
 // ===== Configuración (edita esto) =====
 const DISCORD = 'https://discord.gg/ksaPrF2Un';  // enlace al servidor de Zambrano
-const SB = 'sb_publishable_ykqIfgtaoWzBgEwlU_fQ9Q_dUaIIeR7';    // Project URL de Supabase
+const SB = 'https://iioqkbuujignkjkuuqbt.supabase.co';    // Project URL de Supabase
 const KEY = 'sb_publishable_ykqIfgtaoWzBgEwlU_fQ9Q_dUaIIeR7';                  // clave pública ("anon" o "publishable") de Supabase
 // =====================================
 const SITE = location.origin + location.pathname.replace(/index\.html$/, '');
