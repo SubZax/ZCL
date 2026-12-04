@@ -15,7 +15,9 @@ const AUTH_URL = `${SB}/auth/v1/authorize?provider=discord&redirect_to=${encodeU
 const DIFFS = ['Auto', 'Easy', 'Normal', 'Hard', 'Harder', 'Insane', 'Easy Demon', 'Medium Demon', 'Hard Demon', 'Insane Demon', 'Extreme Demon'];
 const YT = /^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//;
 const norm = x => String(x ?? '').trim().toLowerCase();
-const points = pos => Math.round(100 * Math.pow(0.94, pos - 1) * 100) / 100;
+// Puntos por posición: 150 para el top 1 bajando hasta 25 en el último puesto con puntos. Después no dan puntos.
+const POINTS_MAX = 150, POINTS_MIN = 25, POINTS_TOP = 150, POINTS_CURVE = 1.5; // POINTS_CURVE: 1 = bajada lineal; más alto = baja más rápido arriba
+const points = pos => pos < 1 || pos > POINTS_TOP ? 0 : Math.round((POINTS_MIN + (POINTS_MAX - POINTS_MIN) * Math.pow((POINTS_TOP - pos) / (POINTS_TOP - 1), POINTS_CURVE)) * 100) / 100;
 const enc = encodeURIComponent;
 const fmt = d => new Date(d).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' });
 const friendly = e => {
@@ -118,7 +120,10 @@ const review = (table, extra) => A(async x => {
   if (!s) throw new Error('Envío no encontrado.');
   const patch = { mod_note: String(note).trim().slice(0, 300) || s.mod_note };
   if (action === 'accepted' || action === 'rejected') { patch.status = action; patch.reviewed_by = me.id; }
-  if (action === 'accepted' && extra && levelId) await rest('records?on_conflict=level_id,player_lc', { method: 'POST', headers: up, body: { level_id: +levelId, player: s.profiles.username, percent: 100, video: s.video } });
+  if (action === 'accepted' && extra && levelId) { // un porcentaje menor nunca pisa uno mayor que el jugador ya tenga
+    const pct = s.percent ?? 100, [ex] = await rest(`records?select=percent&level_id=eq.${+levelId}&player_lc=eq.${enc(norm(s.profiles.username))}`);
+    if (!ex || ex.percent < pct) await rest('records?on_conflict=level_id,player_lc', { method: 'POST', headers: up, body: { level_id: +levelId, player: s.profiles.username, percent: pct, video: s.video } });
+  }
   await rest(`${table}?id=eq.${x.id}`, { method: 'PATCH', headers: min, body: patch });
   inv(); return { ok: true };
 });
@@ -143,7 +148,7 @@ const H = {
     if (i < 0 && !pr) throw new Error('Jugador no encontrado.');
     const m = db.meta.find(q => q.key === x.key), ad = pr && db.admins.find(a => a.user_id === pr.id);
     const p = full[i] || { name: x.name, avatar: '', levelPts: 0, bonus: 0, title: m?.title || '', points: 0, levels: [], progress: [] };
-    return { ...p, name: pr?.username || p.name, avatar: pr?.avatar_url || p.avatar, rank: r < 0 ? null : r + 1, role: ad ? 'admin' : pr ? 'user' : null, owner: !!ad?.is_owner, profile: { bio: pr?.bio || '', links: pr?.links || {} } };
+    return { ...p, published: pr ? await rest(`level_submissions?select=id,name,creator,difficulty,video&user_id=eq.${pr.id}&status=eq.accepted&order=approved_at.desc`) : [], name: pr?.username || p.name, avatar: pr?.avatar_url || p.avatar, rank: r < 0 ? null : r + 1, role: ad ? 'admin' : pr ? 'user' : null, owner: !!ad?.is_owner, profile: { bio: pr?.bio || '', links: pr?.links || {} } };
   },
   'POST logout': () => { store.removeItem('sb'); S = null; return { ok: true }; },
   'PUT profile': async x => {
@@ -157,7 +162,9 @@ const H = {
     need(); const level = String(x.body.level || '').trim().slice(0, 60), video = String(x.body.video || '').trim();
     if (!level) throw new Error('Escribe el nombre del nivel.');
     if (!/^https?:\/\//.test(video)) throw new Error('Añade un enlace de vídeo válido (https://...).');
-    await rest('submissions', { method: 'POST', headers: min, body: { user_id: me.id, level_name: level, video: video.slice(0, 300), notes: String(x.body.notes || '').slice(0, 300) } }); return { ok: true };
+    const percent = Math.round(+(x.body.percent ?? 100));
+    if (!(percent >= 1 && percent <= 100)) throw new Error('El porcentaje debe estar entre 1 y 100.');
+    await rest('submissions', { method: 'POST', headers: min, body: { user_id: me.id, percent, level_name: level, video: video.slice(0, 300), notes: String(x.body.notes || '').slice(0, 300) } }); return { ok: true };
   },
   'GET submissions': x => !me ? [] : x.id === 'pending' ? rest('submissions?select=*,profiles(username)&status=eq.pending&order=created_at.asc') : rest(`submissions?select=*&user_id=eq.${me.id}&order=created_at.desc&limit=30`),
   'PUT submissions': review('submissions', true),
@@ -208,6 +215,18 @@ const H = {
     await rest(`levels?id=eq.${x.id}`, { method: 'PATCH', headers: min, body: { name, creator: String(b.creator || '').trim().slice(0, 60), gd_id: String(b.gdId || '').replace(/\D/g, '').slice(0, 12), video } });
     inv(); return { ok: true };
   }),
+  'GET votes': async () => {
+    const [c, m] = await Promise.all([rest('level_vote_counts?select=*'), me ? rest(`level_votes?select=level_id,vote&user_id=eq.${me.id}`) : []]), counts = {}, mine = {};
+    c.forEach(r => { counts[r.level_id] = { l: +r.likes, d: +r.dislikes }; }); m.forEach(r => { mine[r.level_id] = r.vote; });
+    return { counts, mine };
+  },
+  'POST votes': async x => {
+    need(); const v = +x.body.vote;
+    if (![1, -1, 0].includes(v)) throw new Error('Voto no válido.');
+    if (v === 0) await rest(`level_votes?level_id=eq.${+x.id}&user_id=eq.${me.id}`, { method: 'DELETE' });
+    else await rest('level_votes?on_conflict=level_id,user_id', { method: 'POST', headers: up, body: { level_id: +x.id, user_id: me.id, vote: v } });
+    return { ok: true };
+  },
   'PUT levels/move': A(async x => {
     inv(); const ids = (await loadDB()).levels.map(l => l.id), i = ids.findIndex(v => String(v) === x.id);
     if (i < 0) throw new Error('Nivel no encontrado.');
@@ -262,7 +281,8 @@ function profileHTML(p) {
     ${p.profile?.bio ? `<p style="margin:0 0 8px;white-space:pre-wrap">${esc(p.profile.bio)}</p>` : ''}${links}</div></div>
     <div class="card grid"><div class="stat"><span>Puntos por niveles</span><b>${p.levelPts}</b></div><div class="stat"><span>Puntos extra</span><b>${p.bonus}</b></div></div>
     <h2>Niveles completados (${p.levels.length})</h2><div class="card">${p.levels.map(lv).join('') || 'Todavía no ha completado ningún nivel de la lista.'}</div>
-    ${p.progress.length ? `<h2>Progresos</h2><div class="card">${p.progress.map(lv).join('')}</div>` : ''}`;
+    ${p.progress.length ? `<h2>Progresos</h2><div class="card">${p.progress.map(lv).join('')}</div>` : ''}
+    <h2>Niveles publicados (${(p.published || []).length})</h2><div class="card">${(p.published || []).map(n => `<div><a href="#/community">${esc(n.name)}</a> <span class="tag approved">${esc(n.difficulty)}</span> <small>por ${esc(n.creator)}</small> ${n.video ? `<a href="${esc(n.video)}" target="_blank" rel="noopener nofollow">vídeo</a>` : ''}</div>`).join('') || 'Todavía no ha publicado ningún nivel.'}</div>`;
 }
 
 function confirmBox(text, ok) {
@@ -357,12 +377,13 @@ const views = {
   async level(id) {
     const l = levels.find(x => String(x.id) === id);
     if (!l) return app.innerHTML = '<h1>Nivel no encontrado</h1><a href="#/">Volver a la lista</a>';
-    const full = l.victors.filter(v => v.percent === 100).length;
+    const vic = l.victors.filter(v => v.percent === 100), prog = l.victors.filter(v => v.percent < 100), full = vic.length;
     app.innerHTML = `<a href="#/">← Lista</a><h1>#${l.position} ${esc(l.name)}</h1><p class="sub">${l.points} puntos</p>
       ${ytId(l.video) ? `<iframe src="https://www.youtube.com/embed/${ytId(l.video)}" allowfullscreen title="Vídeo del nivel"></iframe>` : ''}
       <div class="card grid"><div class="stat"><span>Creador</span><b>${esc(l.creator)}</b></div><div class="stat"><span>ID del nivel</span><b>${esc(l.gdId) || '—'}</b></div>
       <div class="stat"><span>Completado por</span><b>${full} jugadores</b></div></div>
-      <h2>Victors (${l.victors.length})</h2>${l.victors.length ? `<div class="victors">${l.victors.map(victorCard).join('')}</div>` : '<div class="card">Todavía nadie de la comunidad ha completado este nivel.</div>'}`;
+      <h2>Victors (${vic.length})</h2>${vic.length ? `<div class="victors">${vic.map(victorCard).join('')}</div>` : '<div class="card">Todavía nadie de la comunidad ha completado este nivel.</div>'}
+      <h2>Progress (${prog.length})</h2>${prog.length ? `<div class="victors">${prog.map(victorCard).join('')}</div>` : '<div class="card">Todavía nadie tiene progreso en este nivel.</div>'}`;
   },
   async leaderboard() {
     const p = await api('/leaderboard');
@@ -400,7 +421,7 @@ const views = {
         ${ban ? `<div class="card" style="border-color:var(--red)"><b>Estás baneado ${ban.ends_at ? 'hasta ' + fmt(ban.ends_at) : 'de forma permanente'}.</b><br>Razón: ${esc(ban.reason)}</div>` : ''}
         <div class="tabs"><button class="alt${tab === 'rec' ? ' on' : ''}" data-t="rec">Enviar récord</button><button class="alt${tab === 'lvl' ? ' on' : ''}" data-t="lvl">Enviar nivel</button></div>
         ${tab === 'rec' ? `<form class="card" id="f"><label>Nombre del nivel</label><input name="lv" maxlength="60" required list="lvs" placeholder="Escribe el nombre del nivel"><datalist id="lvs">${levels.map(l => `<option value="${esc(l.name)}">`).join('')}</datalist>
-          <label>Enlace del vídeo</label><input name="vd" placeholder="https://youtube.com/..." required><label>Notas (opcional)</label><textarea name="nt" rows="3" maxlength="300"></textarea>
+          <label>Enlace del vídeo</label><input name="vd" placeholder="https://youtube.com/..." required><label>Porcentaje (100 = nivel completado)</label><input name="pc" type="number" min="1" max="100" value="100" required><label>Notas (opcional)</label><textarea name="nt" rows="3" maxlength="300"></textarea>
           <button>Enviar récord</button><div class="msg" id="m"></div></form>`
         : `<form class="card" id="f"><p class="sub" style="margin:0 0 4px">Solo puedes enviar 1 nivel cada 2 horas.</p><div class="grid">
           <div><label>Nombre del nivel</label><input name="nm" maxlength="60" required></div><div><label>Creador</label><input name="cr" maxlength="60" required></div>
@@ -411,7 +432,7 @@ const views = {
       $('#f').onsubmit = async e => {
         e.preventDefault(); const f = e.target, btn = f.querySelector('button'), m = $('#m'); btn.disabled = true; m.className = 'msg'; m.textContent = '';
         try {
-          if (tab === 'rec') await api('/submissions', 'POST', { level: f.lv.value, video: f.vd.value, notes: f.nt.value });
+          if (tab === 'rec') await api('/submissions', 'POST', { level: f.lv.value, video: f.vd.value, percent: f.pc.value, notes: f.nt.value });
           else await api('/lvsubs', 'POST', { name: f.nm.value, creator: f.cr.value, gdId: f.gd.value, video: f.vd.value, difficulty: f.df.value });
           m.className = 'msg ok'; m.textContent = 'Enviado. Un admin lo revisará y te avisaremos en las notificaciones.'; f.reset();
         } catch (er) { m.textContent = er.message; }
@@ -421,12 +442,36 @@ const views = {
     draw();
   },
   async community() {
-    const L = await api('/lvsubs/accepted'); CL = {}; L.forEach(l => { CL[l.id] = l; });
+    const [L, V] = await Promise.all([api('/lvsubs/accepted'), api('/votes')]);
+    CL = {}; L.forEach(l => { CL[l.id] = l; });
     app.innerHTML = `<h1>Community Levels</h1><p class="sub">Niveles enviados por jugadores y aprobados por los admins</p>
-      ${L.map(l => `<div class="row crow"><a class="thumb" ${thumb(l)} ${l.video ? `href="${esc(l.video)}" target="_blank" rel="noopener nofollow"` : ''}>${ytId(l.video) ? '' : 'Sin vídeo'}</a>
+      <div class="toolbar"><input id="q" placeholder="Buscar nivel, creador o ID" aria-label="Buscar" autocomplete="off"><select id="df" aria-label="Filtrar por dificultad" style="width:auto"><option value="">Todas las dificultades</option>${DIFFS.map(d => `<option>${d}</option>`).join('')}</select></div><div id="rows"></div>`;
+    const card = l => {
+      const c = V.counts[l.id] || { l: 0, d: 0 }, mine = V.mine[l.id];
+      return `<div class="row crow"><a class="thumb" ${thumb(l)} ${l.video ? `href="${esc(l.video)}" target="_blank" rel="noopener nofollow"` : ''}>${ytId(l.video) ? '' : 'Sin vídeo'}</a>
         <div><h3>${esc(l.name)}</h3><small>por ${esc(l.creator)} · ID ${esc(l.gd_id)} · enviado por <a href="${prof(l.profiles?.username)}">${esc(l.profiles?.username)}</a></small></div>
-        <div class="pts"><span class="tag approved">${esc(l.difficulty)}</span>${me?.role === 'admin' ? ` <button class="sm alt" data-edc="${l.id}">Editar</button><button class="sm ghost" data-rmc="${l.id}">Quitar</button>` : ''}</div></div>`).join('') || '<div class="card">Todavía no hay niveles aprobados.</div>'}`;
-    app.querySelectorAll('[data-rmc]').forEach(b => b.onclick = async () => { if (await confirmBox('¿Quitar este nivel de Community Levels?', 'Quitar')) { await api('/lvsubs/' + b.dataset.rmc, 'DELETE'); views.community(); } });
+        <div class="pts"><button class="vote${mine === 1 ? ' on' : ''}" data-vote="${l.id}" data-v="1" aria-label="Me gusta">👍 ${c.l}</button><button class="vote${mine === -1 ? ' on' : ''}" data-vote="${l.id}" data-v="-1" aria-label="No me gusta">👎 ${c.d}</button>
+        <span class="tag approved">${esc(l.difficulty)}</span>${me?.role === 'admin' ? `<button class="sm alt" data-edc="${l.id}">Editar</button><button class="sm ghost" data-rmc="${l.id}">Quitar</button>` : ''}</div></div>`;
+    };
+    const draw = () => {
+      const q = norm($('#q').value), d = $('#df').value;
+      const R = L.filter(l => (!d || l.difficulty === d) && (!q || [l.name, l.creator, l.gd_id, l.profiles?.username].some(x => norm(x).includes(q))));
+      $('#rows').innerHTML = R.map(card).join('') || '<div class="card">No se encontró ningún nivel.</div>';
+    };
+    $('#q').oninput = draw; $('#df').onchange = draw;
+    $('#rows').onclick = async e => {
+      const vb = e.target.closest('[data-vote]'), rm = e.target.closest('[data-rmc]');
+      if (vb) {
+        if (!me) { location.hash = '#/login'; return; }
+        const id = vb.dataset.vote, v = +vb.dataset.v, cur = V.mine[id] || 0, next = cur === v ? 0 : v;
+        try { await api('/votes/' + id, 'POST', { vote: next }); } catch (er) { alert(er.message); return; }
+        const c = V.counts[id] || (V.counts[id] = { l: 0, d: 0 });
+        if (cur === 1) c.l--; if (cur === -1) c.d--; if (next === 1) c.l++; if (next === -1) c.d++;
+        if (next) V.mine[id] = next; else delete V.mine[id];
+        draw();
+      } else if (rm && await confirmBox('¿Quitar este nivel de Community Levels?', 'Quitar')) { await api('/lvsubs/' + rm.dataset.rmc, 'DELETE'); views.community(); }
+    };
+    draw();
   },
   async rules() {
     app.innerHTML = `<h1>Reglas</h1><div class="card"><ol class="rules">
@@ -451,7 +496,7 @@ const views = {
       <label>Nota del perfil</label><textarea name="bio" rows="3" maxlength="300">${esc(pr.bio)}</textarea>
       ${Object.entries(socials).map(([k, n]) => `<label>${n}</label><input name="${k}" placeholder="https://..." value="${esc(pr.links?.[k])}">`).join('')}
       <button>Guardar perfil</button><div class="msg" id="pm2"></div></form>
-      <h2>Mis envíos</h2><div class="card">${mine.map(({ t, n, s }) => `<div>${t}: ${esc(n)} ${st(s.status)} ${s.mod_note ? `<small>— ${esc(s.mod_note)}</small>` : ''}</div>`).join('') || 'Todavía no enviaste nada.'}</div>
+      <h2>Mis envíos</h2><div class="card">${mine.map(({ t, n, s }) => `<div>${t}: ${esc(n)}${s.percent && s.percent < 100 ? ' ' + s.percent + '%' : ''} ${st(s.status)} ${s.mod_note ? `<small>— ${esc(s.mod_note)}</small>` : ''}</div>`).join('') || 'Todavía no enviaste nada.'}</div>
       <button id="out" class="ghost">Cerrar sesión</button>`;
     $('#ep').onsubmit = async e => {
       e.preventDefault(); const f = e.target;
@@ -468,7 +513,7 @@ const [pend, lpend, bansAll] = await Promise.all([api('/submissions/pending'), a
     const bans = bansAll.filter(b => !b.ends_at || new Date(b.ends_at) > new Date());
     const act = `<input data-note placeholder="Nota para el jugador (opcional)" maxlength="300"><button class="sm" data-act="accepted">Aceptar</button><button class="sm ghost" data-act="rejected">Rechazar</button><button class="sm alt" data-act="note">Enviar nota</button>`;
     app.innerHTML = `<h1>Panel de administración</h1>
-      <h2>Récords pendientes (${pend.length})</h2>${pend.map(s => `<div class="card" data-s="${s.id}"><b><a href="${prof(s.profiles?.username)}">${esc(s.profiles?.username)}</a></b> → ${esc(s.level_name)} · <a href="${esc(s.video)}" target="_blank" rel="noopener nofollow">vídeo</a>
+      <h2>Récords pendientes (${pend.length})</h2>${pend.map(s => `<div class="card" data-s="${s.id}"><b><a href="${prof(s.profiles?.username)}">${esc(s.profiles?.username)}</a></b> → ${esc(s.level_name)} <span class="tag ${s.percent === 100 ? 'approved' : 'pending'}">${s.percent}%</span> · <a href="${esc(s.video)}" target="_blank" rel="noopener nofollow">vídeo</a>
         ${s.notes ? `<div class="sub" style="margin:4px 0 0">Nota del jugador: ${esc(s.notes)}</div>` : ''}${s.mod_note ? `<div class="sub" style="margin:4px 0 0">Tu nota: ${esc(s.mod_note)}</div>` : ''}
         <div class="rv"><select data-lv>${levels.map(l => `<option value="${l.id}" ${norm(l.name) === norm(s.level_name) ? 'selected' : ''}>#${l.position} ${esc(l.name)}</option>`).join('')}<option value="">(no añadir a la lista)</option></select>${act}</div></div>`).join('') || '<div class="card">No hay récords pendientes.</div>'}
       <h2>Niveles enviados pendientes (${lpend.length})</h2>${lpend.map(l => `<div class="card" data-l="${l.id}"><b>${esc(l.name)}</b> por ${esc(l.creator)} · ID ${esc(l.gd_id)} · ${esc(l.difficulty)} · enviado por <a href="${prof(l.profiles?.username)}">${esc(l.profiles?.username)}</a>

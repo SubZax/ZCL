@@ -188,3 +188,17 @@ button.bellbtn{overflow:visible}
   .crow .thumb{display:flex;width:96px;height:54px;font-size:.7rem}
   .crow .pts{grid-column:1/-1;text-align:left}
 }
+
+/* Votos y miniaturas en móvil */
+.crow .pts{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:flex-end}
+button.vote{margin:0;padding:4px 10px;font-size:.85rem;background:rgba(10,12,28,.6);color:var(--text);border:1px solid var(--line);border-radius:99px;box-shadow:none}
+button.vote:hover,button.vote:active{box-shadow:none;background:rgba(56,225,255,.12)}
+button.vote::after{display:none}
+button.vote.on{border-color:var(--cyan);color:var(--cyan);background:rgba(56,225,255,.14)}
+@media(max-width:640px){
+  .row{grid-template-columns:40px 96px 1fr;gap:0 10px;padding:8px 10px 8px 0}
+  .row .thumb{display:flex;width:96px;height:54px;border-radius:6px;font-size:.7rem}
+  .row .pts{grid-column:2 / -1;padding:6px 0 0;text-align:left}
+  .row h3{font-size:.95rem}
+  .crow .pts{justify-content:flex-start}
+}
