@@ -150,7 +150,8 @@ const H = {
     if (i < 0 && !pr) throw new Error('Jugador no encontrado.');
     const m = db.meta.find(q => q.key === x.key), ad = pr && db.admins.find(a => a.user_id === pr.id);
     const p = full[i] || { name: x.name, avatar: '', levelPts: 0, bonus: 0, title: m?.title || '', points: 0, levels: [], progress: [] };
-    return { ...p, published: pr ? await rest(`level_submissions?select=id,name,creator,difficulty,video&user_id=eq.${pr.id}&status=eq.accepted&order=approved_at.desc`) : [], name: pr?.username || p.name, avatar: pr?.avatar_url || p.avatar, rank: r < 0 ? null : r + 1, role: ad ? 'admin' : pr ? 'user' : null, owner: !!ad?.is_owner, profile: { bio: pr?.bio || '', links: pr?.links || {} } };
+    const fol = pr ? await rest(`follows?select=follower_id&followed_id=eq.${pr.id}&limit=1000`) : [], fing = pr ? await rest(`follows?select=followed_id&follower_id=eq.${pr.id}&limit=1000`) : [];
+    return { ...p, pid: pr?.id || null, followers: fol.length, following: fing.length, iFollow: !!me && fol.some(f => f.follower_id === me.id), published: pr ? await rest(`level_submissions?select=id,name,creator,difficulty,video&user_id=eq.${pr.id}&status=eq.accepted&order=approved_at.desc`) : [], name: pr?.username || p.name, avatar: pr?.avatar_url || p.avatar, rank: r < 0 ? null : r + 1, role: ad ? 'admin' : pr ? 'user' : null, owner: !!ad?.is_owner, profile: { bio: pr?.bio || '', links: pr?.links || {} } };
   },
   'POST logout': () => { store.removeItem('sb'); S = null; return { ok: true }; },
   'PUT profile': async x => {
@@ -202,7 +203,9 @@ const H = {
     if (!name) throw new Error('El nombre es obligatorio.'); chkVideo(video); inv(); const db = await loadDB();
     const [row] = await rest('levels', { method: 'POST', headers: { Prefer: 'return=representation' }, body: { name, creator, gd_id: String(gdId).replace(/\D/g, ''), video, pos: db.levels.length + 1 } });
     const ids = db.levels.map(l => l.id); ids.splice(Math.min(Math.max((parseInt(position) || ids.length + 1) - 1, 0), ids.length), 0, row.id);
-    await order(ids); inv(); return { ok: true };
+    await order(ids);
+    try { await rest('rpc/announce_level', { method: 'POST', body: { p_id: row.id } }); } catch {} // anuncio en Discord (si está configurado)
+    inv(); return { ok: true };
   }),
   'POST communitylevels': A(async x => { // añade directamente un nivel a Community Levels
     const b = clv(x.body); let uid = me.id;
@@ -247,6 +250,12 @@ const H = {
     if (!body) throw new Error('Escribe la respuesta primero.');
     await rest(`messages?id=eq.${x.id}`, { method: 'PATCH', headers: min, body: { ...body, reviewed_by: me.id } }); return { ok: true };
   }),
+  'POST follow': async x => {
+    need();
+    if (x.body.on) await rest('follows?on_conflict=follower_id,followed_id', { method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' }, body: { follower_id: me.id, followed_id: x.id } });
+    else await rest(`follows?follower_id=eq.${me.id}&followed_id=eq.${enc(x.id)}`, { method: 'DELETE' });
+    return { ok: true };
+  },
   'GET votes': async () => {
     const [c, m] = await Promise.all([rest('level_vote_counts?select=*'), me ? rest(`level_votes?select=level_id,vote&user_id=eq.${me.id}`) : []]), counts = {}, mine = {};
     c.forEach(r => { counts[r.level_id] = { l: +r.likes, d: +r.dislikes }; }); m.forEach(r => { mine[r.level_id] = r.vote; });
@@ -294,6 +303,29 @@ const api = async (url, method = 'GET', body = {}) => {
 };
 // <<SB-END>>
 
+// ===== Opciones (engranaje): fondo, tema y avisos =====
+const opt = (k, d = '') => { const v = store.getItem('opt_' + k); return v === null ? d : v; };
+const setOpt = (k, v) => store.setItem('opt_' + k, v);
+function applyOpts() {
+  document.documentElement.setAttribute('data-theme', opt('theme', 'dark'));
+  document.body.classList.toggle('nobg', opt('hidebg') === '1');
+}
+function initOpts() {
+  const box = $('#opts'); if (!box) return;
+  const btn = box.querySelector('.gear'), panel = box.querySelector('.optpanel');
+  const sync = () => {
+    box.querySelector('#o-bg').checked = opt('hidebg') === '1'; box.querySelector('#o-fw').checked = opt('ignorefw') === '1';
+    box.querySelectorAll('[data-th]').forEach(b => b.classList.toggle('on', b.dataset.th === opt('theme', 'dark')));
+  };
+  btn.onclick = e => { e.stopPropagation(); panel.hidden = !panel.hidden; btn.setAttribute('aria-expanded', String(!panel.hidden)); };
+  box.querySelector('#o-bg').onchange = e => { setOpt('hidebg', e.target.checked ? '1' : '0'); applyOpts(); };
+  box.querySelector('#o-fw').onchange = e => { setOpt('ignorefw', e.target.checked ? '1' : '0'); refreshBell(); };
+  box.querySelectorAll('[data-th]').forEach(b => b.onclick = () => { setOpt('theme', b.dataset.th); applyOpts(); sync(); });
+  document.addEventListener('click', e => { if (!e.target.closest('#opts')) panel.hidden = true; });
+  sync();
+}
+try { applyOpts(); initOpts(); } catch {}
+
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ytId = u => (String(u).match(/(?:v=|youtu\.be\/|embed\/)([\w-]{11})/) || [])[1];
 const thumb = l => ytId(l.video) ? `style="background-image:url(https://img.youtube.com/vi/${ytId(l.video)}/mqdefault.jpg)"` : '';
@@ -310,7 +342,7 @@ function profileHTML(p) {
   const lv = l => `<div><a href="#/level/${l.id}">#${l.position} ${esc(l.name)}</a> <span class="tag">${l.percent === 100 ? l.points + ' pts' : l.percent + '%'}</span> ${l.video ? `<a href="${esc(l.video)}" target="_blank" rel="noopener">vídeo</a>` : ''} ${me?.role === 'admin' && l.rid ? `<button class="sm alt" data-edv="${l.rid}">Editar</button>` : ''}</div>`;
   return `<div class="card prof">${avatar(p, 1)}<div><h1 style="margin:0">${esc(p.name)}</h1>
     <p class="sub" style="margin:2px 0 8px">${p.rank ? `Top #${p.rank} · ` : ''}${p.points} puntos ${p.title ? `<span class="tag approved">${esc(p.title)}</span>` : ''} ${p.owner ? '<span class="tag pending">Owner</span>' : p.role === 'admin' ? '<span class="tag pending">Admin</span>' : ''}</p>
-    ${p.profile?.bio ? `<p style="margin:0 0 8px;white-space:pre-wrap">${esc(p.profile.bio)}</p>` : ''}${links}</div></div>
+    ${p.pid ? `<p class="sub" style="margin:0 0 8px">👥 ${p.followers} seguidores · ${p.following} siguiendo</p>` : ''}${p.profile?.bio ? `<p style="margin:0 0 8px;white-space:pre-wrap">${esc(p.profile.bio)}</p>` : ''}${links}</div></div>
     <div class="card grid"><div class="stat"><span>Puntos por niveles</span><b>${p.levelPts}</b></div><div class="stat"><span>Puntos extra</span><b>${p.bonus}</b></div></div>
     <h2>Niveles completados (${p.levels.length})</h2><div class="card">${p.levels.map(lv).join('') || 'Todavía no ha completado ningún nivel de la lista.'}</div>
     ${p.progress.length ? `<h2>Progresos</h2><div class="card">${p.progress.map(lv).join('')}</div>` : ''}
@@ -435,9 +467,10 @@ const views = {
   async player(name) {
     let p;
     try { p = await api('/players/' + enc(name)); } catch { return app.innerHTML = '<h1>Jugador no encontrado</h1><a href="#/leaderboard">Ver jugadores</a>'; }
-    app.innerHTML = `<a href="#/leaderboard">← Jugadores</a>` + profileHTML(p) + (me && norm(me.username) !== norm(p.name) ? `<p style="margin:14px 0 0"><a class="btn alt" href="#/support/${enc(p.name)}">⚑ Reportar a este usuario</a></p>` : '') + (me?.role !== 'admin' ? '' : `<h2>Administrar jugador</h2><form class="card" id="ap"><div class="grid">
+    app.innerHTML = `<a href="#/leaderboard">← Jugadores</a>` + profileHTML(p) + (me && norm(me.username) !== norm(p.name) ? `<p style="margin:14px 0 0">${p.pid ? `<button id="fw" class="${p.iFollow ? 'alt' : ''}" style="margin:0 8px 0 0">${p.iFollow ? 'Siguiendo ✓' : 'Seguir'}</button>` : ''}<a class="btn alt" href="#/support/${enc(p.name)}">⚑ Reportar a este usuario</a></p>` : '') + (me?.role !== 'admin' ? '' : `<h2>Administrar jugador</h2><form class="card" id="ap"><div class="grid">
       <div><label>Puntos extra (pueden ser negativos)</label><input name="bonus" type="number" step="0.01" value="${p.bonus}"></div>
       <div><label>Título o rango</label><input name="title" maxlength="30" value="${esc(p.title)}" placeholder="Ej: Moderador, Leyenda"></div></div><button>Guardar</button><div class="msg" id="am"></div></form>`);
+    $('#fw')?.addEventListener('click', async () => { try { await api('/follow/' + p.pid, 'POST', { on: !p.iFollow }); views.player(p.name); } catch (er) { alert(er.message); } });
     $('#ap')?.addEventListener('submit', async e => {
       e.preventDefault(); const f = e.target;
       try { await api(`/players/${enc(p.name)}/admin`, 'PUT', { bonus: +f.bonus.value, title: f.title.value }); views.player(p.name); } catch (er) { $('#am').textContent = er.message; }
@@ -666,10 +699,12 @@ async function refreshBell() {
   const el = $('#bell'); if (!el) return;
   if (!me) { el.innerHTML = ''; return; }
   let list; try { list = await api('/notifications'); } catch { return; }
+  if (opt('ignorefw') === '1') list = list.filter(x => x.type !== 'follow'); // opción: ignorar avisos de nuevos seguidores
   const n = list.filter(x => !x.is_read).length;
   el.innerHTML = `<button class="bellbtn" aria-label="Notificaciones">${bellIcon}</button>${n ? `<span class="badge">${n > 9 ? '9+' : n}</span>` : ''}
-    <div class="bellpanel" hidden><div class="bphead"><b>Notificaciones</b></div>${list.map(x => `<div class="nt${x.is_read ? '' : ' new'}"><b>${esc(x.title)}</b><div>${esc(x.body)}</div><small>${fmt(x.created_at)}</small></div>`).join('') || '<div class="nt">No tienes notificaciones.</div>'}</div>`;
+    <div class="bellpanel" hidden><div class="bphead"><b>Notificaciones</b></div>${list.map(x => `<div class="nt${x.is_read ? '' : ' new'}"><b>${x.link && /^#\//.test(x.link) ? `<a href="${esc(x.link)}">${esc(x.title)}</a>` : esc(x.title)}</b><div>${esc(x.body)}</div><small>${fmt(x.created_at)}</small></div>`).join('') || '<div class="nt">No tienes notificaciones.</div>'}</div>`;
   const panel = el.querySelector('.bellpanel');
+  panel.onclick = e => { if (e.target.closest('a')) panel.hidden = true; };
   el.querySelector('.bellbtn').onclick = async e => {
     e.stopPropagation(); panel.hidden = !panel.hidden;
     if (!panel.hidden && n) { try { await api('/notifications', 'PUT'); el.querySelector('.badge')?.remove(); } catch {} }
