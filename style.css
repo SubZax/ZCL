@@ -202,3 +202,16 @@ button.vote.on{border-color:var(--cyan);color:var(--cyan);background:rgba(56,225
   .row h3{font-size:.95rem}
   .crow .pts{justify-content:flex-start}
 }
+
+/* Botón secundario en enlaces */
+a.btn.alt{background:var(--line);color:var(--text);box-shadow:0 4px 0 #1b2050}
+/* Community Levels en móvil: miniatura a la izquierda, datos a la derecha y votos debajo */
+@media(max-width:640px){
+  .row.crow{grid-template-columns:96px 1fr;gap:8px 10px;padding:10px}
+  .row.crow .thumb{display:flex;width:96px;height:54px;border-radius:6px;align-self:start}
+  .row.crow h3{font-size:.95rem;margin:0 0 2px;overflow-wrap:anywhere}
+  .row.crow small{overflow-wrap:anywhere}
+  .row.crow .pts{grid-column:1 / -1;padding:0;justify-content:flex-start}
+  .toolbar input{flex:1 1 100%}
+  .toolbar select{flex:1 1 100%;width:100% !important}
+}
