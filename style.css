@@ -248,3 +248,14 @@ html[data-theme="bright"] a.vlink{background:rgba(10,106,140,.1)}
 html[data-theme="bright"] a.vlink:hover{color:#fff}
 html[data-theme="bright"] input::placeholder,html[data-theme="bright"] textarea::placeholder{color:#5a6290}
 html[data-theme="bright"] .cube{box-shadow:0 0 10px rgba(22,26,51,.25)}
+
+/* Opciones nuevas: lado del fondo y partículas */
+.op.col{flex-direction:column;align-items:flex-start}
+.seg{flex-wrap:wrap}
+body.swapbg .bg-art{right:auto;left:-4vw;-webkit-mask-image:linear-gradient(to right,#000 30%,transparent);mask-image:linear-gradient(to right,#000 30%,transparent)}
+body.swapbg .bg{background:radial-gradient(ellipse at 15% 15%,#1d2566 0,transparent 55%)}
+body.swapbg .bg::after{right:auto;left:-15vmax}
+html[data-theme="bright"] body.swapbg .bg{background:radial-gradient(ellipse at 15% 15%,rgba(120,140,255,.28) 0,transparent 55%)}
+/* Pestañas Puntos / Lunas */
+.tabs a.btn{margin:0}
+.tabs a.btn.alt.on{background:var(--gold);color:#1a1400}
