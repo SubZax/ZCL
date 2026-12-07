@@ -28,6 +28,9 @@ const friendly = e => {
   const m = String(e.message || '');
   if (m.startsWith('COOLDOWN:')) return `Solo puedes enviar 1 nivel cada 2 horas. Espera ${Math.ceil(+m.split(':')[1] / 60)} min.`;
   if (m.startsWith('BANNED|')) { const [, u, ...r] = m.split('|'); return `Estás baneado ${u ? 'hasta ' + fmt(u) : 'de forma permanente'}. Razón: ${r.join('|')}`; }
+  if (m.startsWith('NAME|')) return m.slice(5);
+  if (m.startsWith('NAMEFIXED')) return 'Tu nombre ya está elegido y no se puede cambiar.';
+  if (m.startsWith('SETUP')) return 'Primero termina de crear tu perfil (elige tu nombre).';
   if (m.startsWith('TOOMANY')) return 'Has enviado demasiados mensajes seguidos. Espera un rato e inténtalo de nuevo.';
   if (e.code === '23505') return 'Ya existe un registro igual.';
   if (e.code === '42501' || /row-level security/i.test(m)) return 'No tienes permiso para hacer esto.';
@@ -37,18 +40,48 @@ const friendly = e => {
 };
 const b64j = s => JSON.parse(decodeURIComponent(escape(atob(s.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(s.length / 4) * 4, '=')))));
 
-function authReturn() { // vuelta del login de Discord a través de Supabase
+function authReturn() { // vuelta de Supabase: Discord, confirmar correo, enlace para entrar o recuperar contraseña
   const p = new URLSearchParams(location.hash.slice(1));
   if (p.get('access_token')) {
     PT = p.get('provider_token') || '';
     S = { access_token: p.get('access_token'), refresh_token: p.get('refresh_token'), expires_at: +p.get('expires_at') || Math.floor(Date.now() / 1000) + (+p.get('expires_in') || 3600) };
     store.setItem('sb', JSON.stringify(S));
-    history.replaceState(null, '', location.pathname + '#/account');
-  } else if (p.get('error_description')) {
-    loginError = p.get('error_description').replace(/\+/g, ' ');
+    history.replaceState(null, '', location.pathname + (p.get('type') === 'recovery' ? '#/reset' : '#/account'));
+  } else if (p.get('error_description') || p.get('error')) {
+    const code = p.get('error_code') || '';
+    loginError = code === 'otp_expired' ? 'El enlace del correo caducó o ya se usó. Pide uno nuevo.' : (p.get('error_description') || p.get('error')).replace(/\+/g, ' ');
     history.replaceState(null, '', location.pathname + '#/login');
   }
 }
+// Llamadas a Supabase Auth (registro, contraseña, enlaces por correo)
+const AUTH_ERR = {
+  invalid_credentials: 'Correo o contraseña incorrectos.', email_not_confirmed: 'Todavía no confirmaste tu correo. Abre el correo de confirmación que te enviamos.',
+  user_already_exists: 'Ya existe una cuenta con ese correo. Inicia sesión.', email_exists: 'Ya existe una cuenta con ese correo. Inicia sesión.',
+  weak_password: 'La contraseña es muy débil. Usa al menos 8 caracteres mezclando letras y números.', same_password: 'La nueva contraseña debe ser distinta de la anterior.',
+  over_email_send_rate_limit: 'Se enviaron demasiados correos. Espera unos minutos e inténtalo de nuevo.', over_request_rate_limit: 'Demasiados intentos. Espera unos minutos.',
+  email_address_invalid: 'Ese correo no es válido.', validation_failed: 'Revisa el correo y la contraseña.', signup_disabled: 'El registro con correo está desactivado ahora mismo.',
+  otp_disabled: 'El inicio de sesión por correo está desactivado ahora mismo.', user_not_found: 'No hay ninguna cuenta con ese correo.'
+};
+async function authApi(path, body, o = {}) {
+  let r;
+  try { r = await fetch(`${SB}/auth/v1/${path}`, { method: o.method || 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json', ...(o.token ? { Authorization: `Bearer ${o.token}` } : {}) }, body: body ? JSON.stringify(body) : undefined }); }
+  catch { throw new Error('No se pudo conectar. Revisa tu internet.'); }
+  const t = await r.text(), d = t ? JSON.parse(t) : {};
+  if (!r.ok) {
+    const c = d.error_code || d.code || d.error, msg = String(d.msg || d.error_description || d.message || '');
+    if (/not authorized/i.test(msg)) throw new Error('El servidor de correo de la página aún no está configurado para enviar a este correo. Avisa a los admins.');
+    if (/seconds/i.test(msg) && /security/i.test(msg)) throw new Error('Por seguridad, espera unos segundos antes de pedir otro correo.');
+    throw new Error(AUTH_ERR[c] || (/rate limit/i.test(msg) ? AUTH_ERR.over_email_send_rate_limit : msg || 'Error inesperado.'));
+  }
+  return d;
+}
+async function sendMail(kind, email) {
+  const q = `?redirect_to=${encodeURIComponent(SITE)}`;
+  if (kind === 'signup') return authApi('resend' + q, { type: 'signup', email });
+  if (kind === 'login') return authApi('otp' + q, { email, create_user: false });
+  return authApi('recover' + q, { email });
+}
+const jwtInfo = () => { try { return b64j(S.access_token.split('.')[1]); } catch { return {}; } };
 async function token() {
   if (!S) return null;
   if (S.expires_at - 60 > Date.now() / 1000) return S.access_token;
@@ -82,10 +115,11 @@ async function syncAvatar() { // copia la foto de Discord al perfil cada vez que
 }
 async function loadMe() {
   const t = await token(); if (!t) return null;
-  const id = b64j(t.split('.')[1]).sub, [pr] = await rest(`profiles?select=id,username&id=eq.${id}`);
+  const j = b64j(t.split('.')[1]), id = j.sub;
+  const [pr] = await rest(`profiles?select=id,username,avatar_url,needs_setup&id=eq.${id}`).catch(() => rest(`profiles?select=id,username,avatar_url&id=eq.${id}`)); // por si falta la migración 13
   if (!pr) return null;
   const [ad] = await rest(`admins?select=is_owner&user_id=eq.${id}`);
-  return { id, username: pr.username, role: ad ? 'admin' : 'user', owner: !!ad?.is_owner };
+  return { id, username: pr.username, avatar: pr.avatar_url || '', setup: !!pr.needs_setup, email: j.email || '', provider: j.app_metadata?.provider || 'discord', role: ad ? 'admin' : 'user', owner: !!ad?.is_owner };
 }
 const inv = () => { DB = null; };
 const loadDB = async () => {
@@ -220,13 +254,19 @@ const H = {
         victors: db.records.filter(r => r.level_id === l.id).map(r => ({ id: r.id, user: r.player, video: r.video || '', percent: r.percent, avatar: r.avatar_url || '' })).sort((a, b) => b.percent - a.percent) };
     });
   },
-  'GET leaderboard': async () => ranked(await loadDB()).map(({ progress, ...p }) => ({ ...p, levels: p.levels.length })),
+  'GET leaderboard': async () => { // con puntos arriba; después todos los demás perfiles (sin puntos), por orden alfabético
+    const db = await loadDB(), top = ranked(db).map(({ progress, ...p }) => ({ ...p, levels: p.levels.length })), seen = new Set(top.map(p => norm(p.name))), rest_ = {};
+    board(db).forEach(p => { const k = norm(p.name); if (!seen.has(k)) rest_[k] = { name: p.name, avatar: p.avatar, title: p.title, points: 0, rank: null, levels: p.levels.length, off: true }; });
+    const prs = await rest('profiles?select=username,avatar_url&needs_setup=is.false&order=username.asc&limit=2000').catch(() => rest('profiles?select=username,avatar_url&order=username.asc&limit=2000'));
+    prs.forEach(p => { const k = norm(p.username); if (seen.has(k)) return; rest_[k] = { ...(rest_[k] || { points: 0, rank: null, levels: 0, off: true }), name: p.username, avatar: p.avatar_url || rest_[k]?.avatar || '' }; });
+    return [...top, ...Object.values(rest_).sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }))];
+  },
   'GET moons': async () => moonRanked(await loadDB()).map(({ progress, plusLevels, levels, ...p }) => ({ ...p, levels: plusLevels.length })),
   'GET search': async x => { // busca perfiles aunque no tengan puntos
     const q = x.key.replace(/[*%_,()\\]/g, '');
     if (!q) return [];
     const db = await loadDB(), lead = ranked(db), out = {};
-    (await rest(`profiles?select=username,username_lc,avatar_url&username_lc=like.*${enc(q)}*&order=username.asc&limit=30`)).forEach(p => { out[p.username_lc] = { name: p.username, avatar: p.avatar_url || '', points: 0, rank: null, levels: 0 }; });
+    (await rest(`profiles?select=username,username_lc,avatar_url&username_lc=like.*${enc(q)}*&needs_setup=is.false&order=username.asc&limit=30`).catch(() => rest(`profiles?select=username,username_lc,avatar_url&username_lc=like.*${enc(q)}*&order=username.asc&limit=30`))).forEach(p => { out[p.username_lc] = { name: p.username, avatar: p.avatar_url || '', points: 0, rank: null, levels: 0 }; });
     board(db).filter(p => norm(p.name).includes(q)).forEach(p => { const k = norm(p.name), r = lead.findIndex(l => norm(l.name) === k);
       out[k] = { name: out[k]?.name || p.name, avatar: out[k]?.avatar || p.avatar, points: p.points, rank: r < 0 ? null : r + 1, levels: p.levels.length, title: p.title }; });
     return Object.values(out).sort((a, b) => b.points - a.points || a.name.localeCompare(b.name)).slice(0, 30);
@@ -241,7 +281,17 @@ const H = {
     const fol = pr ? await rest(`follows?select=follower_id&followed_id=eq.${pr.id}&limit=1000`) : [], fing = pr ? await rest(`follows?select=followed_id&follower_id=eq.${pr.id}&limit=1000`) : [];
     return { ...p, pid: pr?.id || null, followers: fol.length, following: fing.length, iFollow: !!me && fol.some(f => f.follower_id === me.id), published: pr ? await rest(`level_submissions?select=id,name,creator,difficulty,video&user_id=eq.${pr.id}&status=eq.accepted&order=approved_at.desc`) : [], name: pr?.username || p.name, avatar: pr?.avatar_url || p.avatar, rank: r < 0 ? null : r + 1, role: ad ? 'admin' : pr ? 'user' : null, owner: !!ad?.is_owner, profile: { bio: pr?.bio || '', links: pr?.links || {}, frame: pr?.frame || '' } };
   },
-  'POST logout': () => { store.removeItem('sb'); S = null; return { ok: true }; },
+  'POST logout': async () => { const t = S?.access_token; store.removeItem('sb'); S = null; if (t) authApi('logout?scope=local', null, { token: t }).catch(() => {}); return { ok: true }; },
+  'POST setup': async x => { need(); const nm = await rest('rpc/complete_profile', { method: 'POST', body: { p_username: x.body.username } }); inv(); return { username: nm }; },
+  'POST avatar': async x => { // sube la foto (ya recortada) a Storage y la pone en el perfil
+    need(); const blob = x.body.blob, ext = blob.type === 'image/webp' ? 'webp' : 'jpg', path = `${me.id}/avatar.${ext}`;
+    let r;
+    try { r = await fetch(`${SB}/storage/v1/object/avatars/${path}`, { method: 'POST', headers: { apikey: KEY, Authorization: `Bearer ${await token()}`, 'x-upsert': 'true', 'Content-Type': blob.type }, body: blob }); }
+    catch { throw new Error('No se pudo subir la foto. Revisa tu internet.'); }
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(/size/i.test(d.message || '') ? 'La foto pesa demasiado.' : 'No se pudo subir la foto: ' + (d.message || r.status)); }
+    const url = `${SB}/storage/v1/object/public/avatars/${path}?v=${Date.now()}`;
+    await rest(`profiles?id=eq.${me.id}`, { method: 'PATCH', headers: min, body: { avatar_url: url } }); me.avatar = url; inv(); return { url };
+  },
   'PUT profile': async x => {
     need(); const b = x.body, patch = {};
     if (b.bio !== undefined) patch.bio = String(b.bio).slice(0, 300);
@@ -537,6 +587,23 @@ function profileHTML(p, actions = '') { // actions: botones (Seguir, Mensaje, Re
     ${sec('Niveles publicados', p.published || [], pub, 'Todavía no ha publicado ningún nivel.')}`;
 }
 
+// Recorta una imagen en cuadrado (256 px) y la convierte a WebP (o JPG si el navegador no puede)
+const readData = f => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ko(new Error('No se pudo leer la imagen.')); r.readAsDataURL(f); });
+async function squareImage(file, size = 256) {
+  if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) throw new Error('Elige una imagen JPG, PNG o WebP.');
+  if (file.size > 15e6) throw new Error('La imagen es demasiado grande (máximo 15 MB).');
+  const img = await new Promise(async (ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ko(new Error('No se pudo leer la imagen.')); i.src = await readData(file).catch(ko); });
+  const m = Math.min(img.naturalWidth, img.naturalHeight), c = document.createElement('canvas'); c.width = c.height = size;
+  c.getContext('2d').drawImage(img, (img.naturalWidth - m) / 2, (img.naturalHeight - m) / 2, m, m, 0, 0, size, size);
+  let b = await new Promise(ok => c.toBlob(ok, 'image/webp', .86));
+  if (!b || b.type !== 'image/webp') b = await new Promise(ok => c.toBlob(ok, 'image/jpeg', .88));
+  return { blob: b, preview: c.toDataURL('image/jpeg', .85) };
+}
+const pwField = (id, label, auto, extra = '') => `<label for="${id}">${label}</label><div class="pw"><input id="${id}" name="${id}" type="password" autocomplete="${auto}" required ${extra}><button type="button" class="pw-eye" data-eye="${id}" aria-label="Mostrar contraseña" aria-pressed="false">Mostrar</button></div>`;
+const eyes = root => root.querySelectorAll('[data-eye]').forEach(b => b.onclick = () => {
+  const i = root.querySelector('#' + b.dataset.eye), show = i.type === 'password'; i.type = show ? 'text' : 'password';
+  b.textContent = show ? 'Ocultar' : 'Mostrar'; b.setAttribute('aria-pressed', String(show)); b.setAttribute('aria-label', show ? 'Ocultar contraseña' : 'Mostrar contraseña');
+});
 function confirmBox(text, ok) {
   return new Promise(res => {
     const m = document.createElement('div'); m.className = 'modal';
@@ -617,11 +684,11 @@ function nav() {
   const cur = u => h === u || (u === '#/' && /^#\/(plus|level\/)/.test(h)) || (u === '#/leaderboard' && /^#\/(moons|player\/)/.test(h)) || (u === '#/messages' && /^#\/(messages|support)/.test(h));
   $('#nav').innerHTML = l.map(([u, t]) => `<a href="${u}" class="${cur(u) ? 'on' : ''}"${cur(u) ? ' aria-current="page"' : ''}>${t}${u === '#/messages' && UNREAD.total ? ` <span class="cnt" aria-label="${UNREAD.total} sin leer">${UNREAD.total}</span>` : ''}</a>`).join('')
     + `<a href="${DISCORD}" target="_blank" rel="noopener">Discord</a>`
-    + (me ? `<a href="#/account" class="nav-user${h === '#/account' ? ' on' : ''}"${h === '#/account' ? ' aria-current="page"' : ''}><svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z"/></svg>${esc(me.username)}</a>` : `<a href="#/login">Iniciar sesión</a>`);
+    + (me?.setup ? `<a href="#/setup" class="nav-user on">Crear perfil</a>` : me ? `<a href="#/account" class="nav-user${h === '#/account' ? ' on' : ''}"${h === '#/account' ? ' aria-current="page"' : ''}><svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z"/></svg>${esc(me.username)}</a>` : `<a href="#/login">Iniciar sesión</a>`);
   showActiveNav();
 }
 
-let AT = 'review', AFLASH = '', AUNDO = null, CT = 'all', SUBT = 'rec', SUPT = 'rep', MSUB = 'chat', SUPPRE = '', MPOLL = 0, UNREAD = { mine: 0, team: 0, total: 0 }; // CT: pestaña de Community Levels (Todos / Likes / Favoritos) // pestaña activa y mensaje del panel de admin
+let LT = 'login', LSENT = null, AT = 'review', AFLASH = '', AUNDO = null, CT = 'all', SUBT = 'rec', SUPT = 'rep', MSUB = 'chat', SUPPRE = '', MPOLL = 0, UNREAD = { mine: 0, team: 0, total: 0 }; // CT: pestaña de Community Levels (Todos / Likes / Favoritos) // pestaña activa y mensaje del panel de admin
 async function listPage(plus) {
   const all = levels.filter(l => !!l.plus === plus);
   app.innerHTML = `<h1>${plus ? 'Lista +' : 'Community Demonlist'}</h1><p class="sub">${plus ? 'Easy, Medium y Hard Demons completados por la comunidad. Cada uno da lunas 🌙.' : 'Niveles completados por miembros del servidor'}</p>
@@ -661,10 +728,11 @@ const views = {
   },
   async leaderboard() {
     const p = await api('/leaderboard');
-    app.innerHTML = `<h1>Jugadores</h1><p class="sub">Los jugadores con mejores estadísticas</p>
+    app.innerHTML = `<h1>Jugadores</h1><p class="sub">Todos los jugadores de la página. Los que aún no tienen puntos aparecen al final.</p>
       ${switcher('Clasificaciones', [['#/leaderboard', 'Puntos'], ['#/moons', 'Lunas']], '#/leaderboard')}
       <div class="toolbar"><input id="q" placeholder="Buscar jugador o perfil" aria-label="Buscar jugador" autocomplete="off"></div><div id="res"></div>`;
-    const table = rows => `<div class="card"><table><tr><th>#</th><th>Jugador</th><th>Niveles</th><th>Puntos</th></tr>${rows.map(x => `<tr><td>${x.rank ?? '—'}</td><td><a class="pl" href="${prof(x.name)}">${avatar(x)}${esc(x.name)}</a> ${x.title ? `<span class="tag approved">${esc(x.title)}</span>` : ''}</td><td>${x.levels}</td><td>${x.points}</td></tr>`).join('') || '<tr><td colspan="4">No se encontró ningún perfil.</td></tr>'}</table></div>`;
+    const row = x => `<tr${x.points > 0 ? '' : ' class="off"'}><td>${x.rank ?? '—'}</td>`;
+    const table = rows => { rows = [...rows].sort((a, b) => (b.points > 0) - (a.points > 0)); const k = rows.findIndex(x => !(x.points > 0)); return `<div class="card"><table><tr><th>#</th><th>Jugador</th><th>Niveles</th><th>Puntos</th></tr>${rows.map((x, i) => `${i === k && i > 0 ? `<tr class="sep"><td colspan="4">Sin puntos todavía · ${rows.length - k}</td></tr>` : ''}${row(x)}<td><a class="pl" href="${prof(x.name)}">${avatar(x)}${esc(x.name)}</a> ${x.title ? `<span class="tag approved">${esc(x.title)}</span>` : ''}</td><td>${x.levels}</td><td>${x.points}</td></tr>`).join('') || '<tr><td colspan="4">No se encontró ningún perfil.</td></tr>'}</table></div>`; };
     let t;
     const draw = async () => {
       const q = $('#q').value.trim();
@@ -971,21 +1039,159 @@ const views = {
     $('#ask').onclick = () => { SUPT = 'msg'; };
   },
   async login() {
-    if (me) return location.hash = '#/account';
-    app.innerHTML = `<h1>Iniciar sesión</h1><p class="sub">Entra con tu cuenta de Discord para enviar récords y niveles, y tener tu perfil.</p>${loginError ? `<p class="msg">${esc(loginError)}</p>` : ''}
-      <div class="card"><a class="btn discord" style="margin:0" href="${SB}/auth/v1/authorize?provider=discord&redirect_to=${enc(SITE)}">Continuar con Discord</a></div>`;
+    if (me) return location.hash = me.setup ? '#/setup' : '#/account';
+    const mail = ic => `<svg viewBox="0 0 24 24" width="${ic}" height="${ic}" fill="currentColor" aria-hidden="true"><path d="M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 4-8 5-8-5V6l8 5 8-5z"/></svg>`;
+    const draw = () => {
+      const err = loginError; loginError = '';
+      let body;
+      if (LSENT) body = `<div class="sent" role="status"><span class="sent-ic">${mail(30)}</span><h2>Revisa tu correo</h2>
+          <p>${LSENT.kind === 'signup' ? 'Te enviamos un correo para <b>confirmar tu cuenta</b>' : LSENT.kind === 'login' ? 'Tu contraseña es correcta. Te enviamos un <b>enlace para entrar</b>' : 'Si existe una cuenta con ese correo, te enviamos un <b>enlace para cambiar la contraseña</b>'} a <b>${esc(LSENT.email)}</b>.</p>
+          <p class="hint">${LSENT.kind === 'signup' ? 'Ábrelo y después podrás crear tu perfil.' : 'Ábrelo desde este dispositivo para entrar aquí.'} Si no lo ves en unos minutos, revisa la carpeta de spam.</p>
+          <button type="button" class="alt" id="again" disabled>Reenviar correo</button> <button type="button" class="alt" id="other">Usar otro correo</button><div class="msg" id="lm" role="status"></div></div>`;
+      else {
+        const forms = {
+          login: `<form id="lf" novalidate><label for="le">Correo electrónico</label><input id="le" name="le" type="email" autocomplete="email" required>
+            ${pwField('lp', 'Contraseña', 'current-password')}<button>Iniciar sesión</button>
+            <p class="hint lf-foot">Por seguridad, después de la contraseña te enviaremos un enlace a tu correo para confirmar que eres tú. <button type="button" class="linkbtn" id="forgot">¿Olvidaste tu contraseña?</button></p></form>`,
+          signup: `<form id="lf" novalidate><label for="le">Correo electrónico</label><input id="le" name="le" type="email" autocomplete="email" required>
+            ${pwField('lp', 'Contraseña <small>(mínimo 8 caracteres)</small>', 'new-password', 'minlength="8"')}${pwField('lp2', 'Repite la contraseña', 'new-password', 'minlength="8"')}
+            <button>Crear cuenta</button><p class="hint lf-foot">Te enviaremos un correo para confirmar que eres tú. Después eliges tu nombre (no se puede cambiar) y tu foto.</p></form>`,
+          forgot: `<form id="lf" novalidate><p class="hint" style="margin-top:0">Escribe tu correo y te enviaremos un enlace para elegir una contraseña nueva.</p><label for="le">Correo electrónico</label><input id="le" name="le" type="email" autocomplete="email" required>
+            <button>Enviar enlace</button> <button type="button" class="alt" id="backlog">Volver</button></form>`
+        };
+        body = `${LT === 'forgot' ? '<h2 class="af-title">Recuperar contraseña</h2>' : `<div class="tabs auth-tabs" role="group" aria-label="Cuenta">${[['login', 'Iniciar sesión'], ['signup', 'Registrarse']].map(([k, t]) => `<button type="button" class="alt${LT === k ? ' on' : ''}" aria-pressed="${LT === k}" data-lt="${k}">${t}</button>`).join('')}</div>`}
+          ${forms[LT]}<div class="msg" id="lm" role="status" aria-live="polite"></div>`;
+      }
+      app.innerHTML = `<div class="auth"><h1>${LT === 'signup' && !LSENT ? 'Crear cuenta' : 'Iniciar sesión'}</h1><p class="sub">Entra para enviar récords y niveles, escribir mensajes y tener tu perfil.</p>
+        ${err ? `<p class="msg" role="alert">${esc(err)}</p>` : ''}
+        <div class="card auth-card"><a class="btn discord wide" href="${SB}/auth/v1/authorize?provider=discord&redirect_to=${enc(SITE)}">Continuar con Discord</a>
+          <div class="or"><span>o con tu correo</span></div>${body}</div></div>`;
+      const m = $('#lm');
+      if (LSENT) {
+        const again = $('#again'); let left = 60;
+        const tick = () => { if (!document.body.contains(again)) return clearInterval(tm); left--; again.textContent = left > 0 ? `Reenviar correo (${left} s)` : 'Reenviar correo'; again.disabled = left > 0; if (left <= 0) clearInterval(tm); };
+        const tm = setInterval(tick, 1000); tick();
+        again.onclick = async () => {
+          again.disabled = true; m.className = 'msg'; m.textContent = '';
+          try { await sendMail(LSENT.kind, LSENT.email); m.className = 'msg ok'; m.textContent = 'Correo reenviado.'; left = 61; const t2 = setInterval(() => { if (!document.body.contains(again)) return clearInterval(t2); left--; again.textContent = left > 0 ? `Reenviar correo (${left} s)` : 'Reenviar correo'; again.disabled = left > 0; if (left <= 0) clearInterval(t2); }, 1000); }
+          catch (er) { m.textContent = er.message; again.disabled = false; }
+        };
+        $('#other').onclick = () => { LSENT = null; draw(); };
+        return;
+      }
+      app.querySelectorAll('[data-lt]').forEach(b => b.onclick = () => { LT = b.dataset.lt; draw(); });
+      $('#forgot')?.addEventListener('click', () => { LT = 'forgot'; draw(); });
+      $('#backlog')?.addEventListener('click', () => { LT = 'login'; draw(); });
+      eyes(app);
+      $('#lf').onsubmit = async e => {
+        e.preventDefault(); const f = e.target, btn = f.querySelector('button:not([type=button])'), email = f.le.value.trim();
+        m.className = 'msg'; m.textContent = '';
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { m.textContent = 'Escribe un correo válido.'; f.le.focus(); return; }
+        if (LT !== 'forgot' && !f.lp.value) { m.textContent = 'Escribe tu contraseña.'; f.lp.focus(); return; }
+        if (LT === 'signup') {
+          if (f.lp.value.length < 8) { m.textContent = 'La contraseña debe tener al menos 8 caracteres.'; f.lp.focus(); return; }
+          if (f.lp.value !== f.lp2.value) { m.textContent = 'Las contraseñas no coinciden.'; f.lp2.focus(); return; }
+        }
+        btn.disabled = true;
+        try {
+          if (LT === 'signup') {
+            const d = await authApi(`signup?redirect_to=${enc(SITE)}`, { email, password: f.lp.value });
+            if (d.access_token) { // el proyecto no pide confirmar el correo: entra directamente
+              S = { access_token: d.access_token, refresh_token: d.refresh_token, expires_at: d.expires_at || Math.floor(Date.now() / 1000) + d.expires_in };
+              store.setItem('sb', JSON.stringify(S)); me = await loadMe(); refreshBell(); location.hash = '#/setup'; return;
+            }
+            if (Array.isArray(d.identities ?? d.user?.identities) && !(d.identities ?? d.user?.identities).length) throw new Error(AUTH_ERR.user_already_exists);
+            LSENT = { kind: 'signup', email };
+          } else if (LT === 'login') {
+            const d = await authApi('token?grant_type=password', { email, password: f.lp.value });
+            authApi('logout?scope=local', null, { token: d.access_token }).catch(() => {}); // la contraseña es correcta: ahora se confirma con el correo
+            await sendMail('login', email); LSENT = { kind: 'login', email };
+          } else { await sendMail('forgot', email); LSENT = { kind: 'forgot', email }; }
+          draw();
+        } catch (er) { m.textContent = er.message; btn.disabled = false; }
+      };
+    };
+    draw();
+  },
+  async setup() { // crear el perfil (cuentas con correo): nombre permanente y foto
+    if (!me) return location.hash = '#/login';
+    if (!me.setup) return location.hash = '#/account';
+    let pic = null;
+    app.innerHTML = `<div class="auth"><h1>Crea tu perfil</h1><p class="sub">¡Tu correo está confirmado! Último paso: elige cómo te verán los demás.</p>
+      <form class="card auth-card" id="su" novalidate>
+        <div class="su-av"><div id="avp" class="avp">${avatar({ name: '?' }, 1)}</div>
+          <div><p class="su-l">Foto de perfil <small>(opcional)</small></p><label class="btn alt sm" for="avf">Elegir foto</label> <button type="button" class="sm ghost" id="avx" hidden>Quitar</button>
+            <input type="file" id="avf" class="sr" accept="image/png,image/jpeg,image/webp"><p class="hint" style="margin:6px 0 0">JPG, PNG o WebP. Se recorta en cuadrado. Puedes cambiarla cuando quieras.</p></div></div>
+        <label for="un">Nombre de jugador</label><input id="un" name="un" maxlength="20" required autocomplete="nickname" autocapitalize="off" spellcheck="false" placeholder="Ej: SubZax" aria-describedby="unh">
+        <p class="hint" id="unh"><span id="unc">0</span>/20 · Letras, números, espacios, puntos, guiones y guiones bajos.</p>
+        <div class="warnbox" role="note"><b>⚠️ Elige bien tu nombre:</b> no se puede cambiar después de crear el perfil. La foto sí.</div>
+        <button>Crear perfil</button><div class="msg" id="sm" role="status" aria-live="polite"></div></form></div>`;
+    const un = $('#un'), m = $('#sm'), prev = () => { if (!pic) $('#avp').innerHTML = avatar({ name: un.value.trim() || '?' }, 1); };
+    un.oninput = () => { $('#unc').textContent = un.value.length; prev(); };
+    $('#avf').onchange = async e => {
+      const f = e.target.files[0]; e.target.value = ''; if (!f) return; m.className = 'msg'; m.textContent = '';
+      try { pic = await squareImage(f); $('#avp').innerHTML = avatar({ name: '', avatar: pic.preview }, 1); $('#avx').hidden = false; } catch (er) { m.textContent = er.message; }
+    };
+    $('#avx').onclick = () => { pic = null; $('#avx').hidden = true; prev(); };
+    $('#su').onsubmit = async e => {
+      e.preventDefault(); const nm = un.value.trim().replace(/\s+/g, ' '), btn = e.target.querySelector('button:not([type=button])'); m.className = 'msg'; m.textContent = '';
+      if (nm.length < 3) { m.textContent = 'El nombre debe tener entre 3 y 20 caracteres.'; un.focus(); return; }
+      if (!/^[\p{L}\p{N}_ .-]+$/u.test(nm)) { m.textContent = 'Usa solo letras, números, espacios, puntos, guiones y guiones bajos.'; un.focus(); return; }
+      if (!await confirmBox(`¿Usar el nombre «${nm}»? No podrás cambiarlo después.`, 'Sí, crear perfil')) return;
+      btn.disabled = true;
+      try {
+        const r = await api('/setup', 'POST', { username: nm }); me.username = r.username; me.setup = false;
+        let warn = '';
+        if (pic) { try { await api('/avatar', 'POST', { blob: pic.blob }); } catch (er) { warn = ' No se pudo subir la foto: puedes intentarlo desde tu perfil.'; } }
+        me = await loadMe(); nav(); location.hash = '#/account'; toast(`¡Perfil creado! Bienvenido, ${me.username}.${warn}`, !warn);
+      } catch (er) { m.textContent = er.message; btn.disabled = false; }
+    };
+    un.focus();
+  },
+  async reset() { // elegir contraseña nueva desde el enlace del correo
+    if (!S) return location.hash = '#/login';
+    app.innerHTML = `<div class="auth"><h1>Nueva contraseña</h1><p class="sub">Elige una contraseña nueva para tu cuenta.</p>
+      <form class="card auth-card" id="rf" novalidate>${pwField('np', 'Contraseña nueva <small>(mínimo 8 caracteres)</small>', 'new-password', 'minlength="8"')}${pwField('np2', 'Repite la contraseña', 'new-password', 'minlength="8"')}
+      <button>Guardar contraseña</button><div class="msg" id="rm" role="status" aria-live="polite"></div></form></div>`;
+    eyes(app);
+    $('#rf').onsubmit = async e => {
+      e.preventDefault(); const f = e.target, m = $('#rm'), btn = f.querySelector('button:not([type=button])'); m.className = 'msg'; m.textContent = '';
+      if (f.np.value.length < 8) { m.textContent = 'La contraseña debe tener al menos 8 caracteres.'; return; }
+      if (f.np.value !== f.np2.value) { m.textContent = 'Las contraseñas no coinciden.'; return; }
+      btn.disabled = true;
+      try { await authApi('user', { password: f.np.value }, { method: 'PUT', token: await token() }); toast('Contraseña cambiada.', true); location.hash = me?.setup ? '#/setup' : '#/account'; }
+      catch (er) { m.textContent = er.message; btn.disabled = false; }
+    };
   },
   async account() {
     if (!me) return location.hash = '#/login';
     const [p, subs, lsubs] = await Promise.all([api('/players/' + enc(me.username)), api('/submissions/mine'), api('/lvsubs/mine')]);
     const pr = p.profile || {};
-    app.innerHTML = profileHTML(p) + `<h2>Editar perfil</h2><form class="card" id="ep"><p class="sub" style="margin:0 0 6px">Tu foto de perfil se toma de tu cuenta de Discord. Si la cambiaste, <a href="${AUTH_URL}">actualízala aquí</a> (vuelves a entrar con Discord y se sincroniza).</p>
+    const byMail = me.provider === 'email';
+    app.innerHTML = profileHTML(p) + `<h2>Editar perfil</h2>${byMail ? `<div class="card photo-card"><div id="avp" class="avp">${avatar({ name: me.username, avatar: me.avatar }, 1)}</div>
+        <div><p class="su-l">Foto de perfil</p><label class="btn alt sm" for="avf">Cambiar foto</label> ${me.avatar ? '<button type="button" class="sm ghost" id="avx">Quitar foto</button>' : ''}
+        <input type="file" id="avf" class="sr" accept="image/png,image/jpeg,image/webp"><p class="hint" style="margin:6px 0 0">Tu nombre (<b>${esc(me.username)}</b>) no se puede cambiar.</p><div class="msg" id="avm" role="status"></div></div></div>` : ''}
+      <form class="card" id="ep">${byMail ? '' : `<p class="sub" style="margin:0 0 6px">Tu foto de perfil se toma de tu cuenta de Discord. Si la cambiaste, <a href="${AUTH_URL}">actualízala aquí</a> (vuelves a entrar con Discord y se sincroniza).</p>`}
       <fieldset class="frames"><legend>Marco del perfil</legend>${[['', 'Sin marco'], ...Object.entries(FRAMES)].map(([k, n]) => `<label class="frm"><input type="radio" name="frame" value="${k}"${(pr.frame || '') === k ? ' checked' : ''}><span class="frm-sw${k ? ' fr fr-' + k : ''}" aria-hidden="true"></span><span>${n}</span></label>`).join('')}</fieldset>
       <label>Nota del perfil</label><textarea name="bio" rows="3" maxlength="300">${esc(pr.bio)}</textarea>
       <div class="grid">${Object.entries(socials).map(([k, n]) => `<div><label for="sl-${k}" class="soc-l soc-${k}">${socIcon(k)} ${n}</label><input id="sl-${k}" name="${k}" placeholder="https://..." value="${esc(pr.links?.[k])}"></div>`).join('')}</div>
       <button>Guardar perfil</button><div class="msg" id="pm2"></div></form>
       <h2>Mis envíos</h2><div class="card">${mySubs(subs, lsubs)}</div>
+      ${byMail ? `<h2>Cuenta</h2><div class="card acc-row"><div><b>Correo</b><br><span class="hint" style="margin:0">${esc(me.email)}</span></div><button type="button" class="alt sm" id="chpw">Cambiar contraseña</button></div><div class="msg" id="pwm" role="status"></div>` : ''}
       <button id="out" class="ghost">Cerrar sesión</button>`;
+    $('#avf')?.addEventListener('change', async e => {
+      const f = e.target.files[0]; e.target.value = ''; if (!f) return; const m = $('#avm'); m.className = 'msg'; m.textContent = 'Subiendo…';
+      try { const pic = await squareImage(f); await api('/avatar', 'POST', { blob: pic.blob }); await views.account(); toast('Foto actualizada.', true); } catch (er) { m.className = 'msg'; m.textContent = er.message; }
+    });
+    $('#avx')?.addEventListener('click', async () => {
+      if (!await confirmBox('¿Quitar tu foto de perfil?', 'Quitar')) return;
+      try { await rest(`profiles?id=eq.${me.id}`, { method: 'PATCH', headers: min, body: { avatar_url: null } }); me.avatar = ''; inv(); await views.account(); toast('Foto quitada.', true); } catch (er) { toast(er.message); }
+    });
+    $('#chpw')?.addEventListener('click', async e => {
+      e.target.disabled = true; const m = $('#pwm');
+      try { await sendMail('forgot', me.email); m.className = 'msg ok'; m.textContent = `Te enviamos un enlace a ${me.email} para elegir una contraseña nueva.`; }
+      catch (er) { m.className = 'msg'; m.textContent = er.message; e.target.disabled = false; }
+    });
     $('#ep').onchange = e => { // vista previa del marco al elegirlo
       if (e.target.name !== 'frame') return;
       const c = app.querySelector('.card.prof'), v = e.target.value; if (c) c.className = 'card prof' + (v ? ' fr fr-' + v : '');
@@ -1135,7 +1341,8 @@ const views = {
 
 async function route() {
   const [, r, rawId] = (location.hash || '#/').slice(1).split('/'), id = decodeURIComponent(rawId || '');
-  const view = { '': 'list', level: 'level', leaderboard: 'leaderboard', submit: 'submit', rules: 'rules', login: 'login', player: 'player', account: 'account', admin: 'admin', community: 'community', support: 'supportGo', messages: 'messages', plus: 'plus', moons: 'moons' }[r || ''] || 'list';
+  const view = { '': 'list', level: 'level', leaderboard: 'leaderboard', submit: 'submit', rules: 'rules', login: 'login', player: 'player', account: 'account', admin: 'admin', community: 'community', support: 'supportGo', messages: 'messages', plus: 'plus', moons: 'moons', setup: 'setup', reset: 'reset' }[r || ''] || 'list';
+  if (me?.setup && !['setup', 'reset', 'rules', 'login'].includes(view)) return location.replace('#/setup'); // cuenta de correo sin perfil terminado
   if (view !== 'messages') { clearInterval(MPOLL); MPOLL = 0; }
   try { levels = await api('/levels'); await views[view](id); } catch (e) { if (/inicia(r)? sesión/i.test(e.message)) { me = null; nav(); return location.hash = '#/login'; } app.innerHTML = `<p class="msg">${esc(e.message)}</p>`; }
   app.classList.remove('in'); void app.offsetWidth; app.classList.add('in'); nav(); window.scrollTo(0, 0);
@@ -1208,3 +1415,8 @@ window.addEventListener('error', () => { if (!app.textContent.trim() || /Cargand
 })();
 // Enlace "Saltar al contenido" (no cambia la ruta, solo mueve el foco)
 $('.skip')?.addEventListener('click', e => { e.preventDefault(); app.focus(); });
+// Si una foto de perfil no carga, se muestra la inicial del nombre en su lugar
+document.addEventListener('error', e => {
+  const i = e.target; if (!(i instanceof HTMLImageElement) || !i.classList.contains('av')) return;
+  const d = document.createElement('div'); d.className = i.className; d.textContent = (i.closest('a,td,div')?.textContent.trim()[0] || '?').toUpperCase(); i.replaceWith(d);
+}, true);

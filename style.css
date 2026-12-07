@@ -598,3 +598,49 @@ label.frm:has(input:focus-visible){outline:2px solid var(--cyan);outline-offset:
 .prof .pacts{margin-top:12px}
 .prof .pacts .btn,.prof .pacts button{padding:7px 13px;font-size:.88rem}
 @media(max-width:640px){.prof .pacts{width:100%}.prof .pacts>*{flex:1 1 auto}}
+
+/* ---------- Inicio de sesión, registro y crear perfil ---------- */
+.auth{max-width:480px;margin:0 auto}
+.auth-card{padding:20px}
+.btn.wide{display:flex;width:100%;margin:0;min-height:44px}
+.or{display:flex;align-items:center;gap:10px;margin:16px 0;color:var(--dim);font-size:.82rem}
+.or::before,.or::after{content:"";flex:1;height:1px;background:var(--line)}
+.tabs.auth-tabs{display:grid;grid-template-columns:1fr 1fr;width:100%;margin-bottom:4px}
+.af-title{margin:0 0 8px;font-size:1.05rem}
+.pw{position:relative}
+.pw input{padding-right:84px}
+button.pw-eye{position:absolute;right:5px;top:50%;transform:translateY(-50%);margin:0;padding:5px 10px;min-height:32px;font-size:.8rem;font-weight:600;background:var(--panel2);color:var(--text);border:1px solid var(--line);box-shadow:none;border-radius:8px}
+button.pw-eye:hover{transform:translateY(-50%);filter:none;border-color:var(--line2)}
+#lf>button:not([type=button]),#rf>button,#su>button{width:100%;min-height:44px}
+.lf-foot{margin:12px 0 0}
+button.linkbtn{display:inline;margin:0;padding:0;min-height:0;background:none;border:0;box-shadow:none;color:var(--cyan);font:inherit;font-weight:500;text-decoration:underline;cursor:pointer}
+button.linkbtn:hover{transform:none;filter:none}
+.sent{text-align:center}
+.sent h2{margin:10px 0 6px}
+.sent p{margin:0 0 8px}
+.sent-ic{display:inline-flex;align-items:center;justify-content:center;width:60px;height:60px;border-radius:50%;background:rgba(79,227,255,.12);color:var(--cyan);border:1px solid rgba(79,227,255,.35)}
+.sent button{margin:6px 3px 0}
+.su-av,.photo-card{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.su-av{margin-bottom:6px}
+.su-l{margin:0 0 6px;font-weight:600}
+.su-av>div:last-child,.photo-card>div:last-child{flex:1;min-width:180px}
+.avp .av.big{width:84px;height:84px}
+.avp img.av{object-fit:cover}
+.warnbox{margin:12px 0 0;padding:10px 12px;border-radius:var(--r-sm);border:1px solid rgba(255,196,46,.5);background:rgba(255,196,46,.1);font-size:.9rem}
+.acc-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.acc-row .hint{overflow-wrap:anywhere}
+input:invalid:not(:placeholder-shown):not(:focus){border-color:var(--line)}
+
+/* Jugadores sin puntos: al final y más oscuros */
+tr.off td{opacity:.5}
+tr.off:hover td{opacity:.8}
+tr.off td:first-child{color:var(--dim)}
+tr.off .av{filter:grayscale(.6)}
+tr.sep td{background:var(--field);color:var(--dim);font-size:.74rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em;padding:7px 10px;opacity:1;width:auto}
+tr.sep:hover td{background:var(--field)}
+@media(max-width:640px){
+  .auth-card{padding:14px}
+  .avp .av.big{width:72px;height:72px}
+  .sent button{width:100%;margin:6px 0 0}
+}
+.sent p,.sent b{overflow-wrap:anywhere}
