@@ -571,6 +571,11 @@ const profileForm = p => `<h2>Editar perfil</h2><form class="card" id="pf"><labe
   ${Object.entries(socials).map(([k, n]) => `<label>${n}</label><input name="${k}" placeholder="https://..." value="${esc(p.profile?.links?.[k])}">`).join('')}
   <button>Guardar perfil</button><div class="msg" id="pfm"></div></form>`;
 
+function showActiveNav() {
+  const n = $('#nav'), a = n?.querySelector('a.on'); if (!a || n.scrollWidth <= n.clientWidth) return;
+  const ra = a.getBoundingClientRect(), rn = n.getBoundingClientRect();
+  n.scrollLeft += (ra.left - rn.left) - (rn.width - ra.width) / 2;
+}
 function nav() {
   const h = location.hash || '#/';
   const l = [['#/', 'Lista'], ['#/community', 'Community levels'], ['#/leaderboard', 'Jugadores'], ['#/submit', 'Envíos'], ['#/messages', 'Mensajes'], ['#/rules', 'Reglas']];
@@ -579,6 +584,7 @@ function nav() {
   $('#nav').innerHTML = l.map(([u, t]) => `<a href="${u}" class="${cur(u) ? 'on' : ''}"${cur(u) ? ' aria-current="page"' : ''}>${t}${u === '#/messages' && UNREAD.total ? ` <span class="cnt" aria-label="${UNREAD.total} sin leer">${UNREAD.total}</span>` : ''}</a>`).join('')
     + `<a href="${DISCORD}" target="_blank" rel="noopener">Discord</a>`
     + (me ? `<a href="#/account" class="nav-user${h === '#/account' ? ' on' : ''}"${h === '#/account' ? ' aria-current="page"' : ''}><svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z"/></svg>${esc(me.username)}</a>` : `<a href="#/login">Iniciar sesión</a>`);
+  showActiveNav();
 }
 
 let AT = 'review', AFLASH = '', AUNDO = null, CT = 'all', SUBT = 'rec', SUPT = 'rep', MSUB = 'chat', SUPPRE = '', MPOLL = 0, UNREAD = { mine: 0, team: 0, total: 0 }; // CT: pestaña de Community Levels (Todos / Likes / Favoritos) // pestaña activa y mensaje del panel de admin
@@ -849,7 +855,7 @@ const views = {
             ${!th.admins && !th.team ? `<a class="btn alt sm" href="#/support/${enc(th.title)}">⚑ Reportar</a>` : ''}</div>
           ${th.admins ? `<div class="tabs mt-tabs" role="group" aria-label="Opciones">${subTabs.map(([k, t]) => `<button type="button" class="alt${MSUB === k ? ' on' : ''}" aria-pressed="${MSUB === k}" data-ms="${k}">${t}</button>`).join('')}</div>` : ''}
           ${MSUB === 'chat' ? `<div class="mmsgs" id="mmsgs" aria-live="polite">${msgsHTML(th)}</div>
-          <form class="composer" id="mc"><label for="mtext" class="sr">Mensaje</label><textarea id="mtext" rows="1" maxlength="1000" placeholder="${th.team ? 'Responder como Administradores…' : 'Escribe un mensaje…'}" required></textarea><button aria-label="Enviar mensaje">Enviar</button></form>
+          <form class="composer" id="mc"><label for="mtext" class="sr">Mensaje</label><textarea id="mtext" rows="1" maxlength="1000" placeholder="${th.team ? 'Responder como admins…' : 'Escribe un mensaje…'}" required></textarea><button aria-label="Enviar mensaje">Enviar</button></form>
           <div class="msg" id="mcm" role="status"></div>` : '<div id="msup"></div>'}` : '<p class="empty m-pick">Elige una conversación o escribe a un usuario.</p>'}</section>
       </div>`;
 

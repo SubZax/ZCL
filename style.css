@@ -470,3 +470,44 @@ html[data-theme="bright"] .bub.me{background:rgba(10,106,140,.08)}
 }
 @media(max-width:420px){.brand{font-size:.86rem;gap:7px}.cube{width:22px;height:22px}}
 @media(max-width:350px){.bname{font-size:.76rem}.htools{gap:4px}button.gear,button.bellbtn,a.mailbtn{width:32px;height:32px}}
+
+/* ---------- Celular: áreas de toque cómodas y chat a la medida de la pantalla ---------- */
+@media(pointer:coarse){
+  #nav a{min-height:38px}
+  .back{min-height:36px;padding:6px 0}
+  button.b-del{width:34px;height:30px;font-size:.85rem}
+  .newdm button{min-width:44px}
+  .seg button{min-height:34px;padding:6px 12px}
+  .op input[type=checkbox]{width:22px;height:22px}
+  .card>div>a,.ilist .irow-main>a{display:inline-block;padding:6px 0}
+  a.vlink{min-height:36px}
+  a.pl{min-height:34px}
+  .m-v summary{min-height:36px;display:flex;align-items:center}
+}
+@media(max-width:760px){
+  .mmsgs{max-height:calc(100vh - 290px);max-height:calc(100dvh - 290px)}
+  main:has(.msgs.has-thread)>.sub{display:none}
+  main:has(.msgs.has-thread)>h1{font-size:1.2rem;margin-bottom:8px}
+}
+@media(max-width:640px){#secret{width:24px;height:24px}}
+
+/* ---------- Revisión en celular: correcciones ---------- */
+.ctabs>button.vote.on,.ctabs>button.vote.on:hover{background:var(--accent);color:var(--ink);border-color:var(--accent)}
+.ctabs>button{white-space:nowrap}
+.card.grid{grid-template-columns:repeat(auto-fit,minmax(96px,1fr))}
+.grid{gap:12px 16px}
+.grid label{margin-top:0}
+.grid+.hint,.grid+label{margin-top:12px}
+.grid+.hint{display:block}
+html[data-theme="bright"] .thumb,html[data-theme="bright"] .m-th{background-color:#dde3f6}
+@media(max-width:640px){
+  .ctabs>button{font-size:.86rem;padding:7px 4px}
+  .it-f select,.it-f input{flex:1 1 100%}
+  .it-f button{flex:1 1 0;min-height:38px}
+  .af{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .af button{grid-column:1 / -1}
+  .af .fl:has(select[name=lv]),.af .fl:has(input[name=rs]),.af .fl:has(input[name=us]):only-of-type{grid-column:1 / -1}
+  button.at{padding:7px 10px;font-size:.86rem}
+}
+form .grid:not(:first-child){margin-top:12px}
+.card.grid{grid-template-columns:repeat(auto-fit,minmax(84px,1fr));gap:10px 12px}
