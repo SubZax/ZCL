@@ -132,12 +132,64 @@ const review = (table, extra) => A(async x => {
   const patch = { mod_note: String(note).trim().slice(0, 300) || s.mod_note };
   if (action === 'accepted' || action === 'rejected') { patch.status = action; patch.reviewed_by = me.id; }
   if (action === 'accepted' && extra && levelId) { // un porcentaje menor nunca pisa uno mayor que el jugador ya tenga
-    const pct = s.percent ?? 100, [ex] = await rest(`records?select=percent&level_id=eq.${+levelId}&player_lc=eq.${enc(norm(s.profiles.username))}`);
-    if (!ex || ex.percent < pct) await rest('records?on_conflict=level_id,player_lc', { method: 'POST', headers: up, body: { level_id: +levelId, player: s.profiles.username, percent: pct, video: s.video } });
+    const pct = s.percent ?? 100, [ex] = await rest(`records?select=percent,video&level_id=eq.${+levelId}&player_lc=eq.${enc(norm(s.profiles.username))}`), apply = !ex || ex.percent < pct;
+    if (apply) await rest('records?on_conflict=level_id,player_lc', { method: 'POST', headers: up, body: { level_id: +levelId, player: s.profiles.username, percent: pct, video: s.video } });
+    Object.assign(patch, { applied_level_id: +levelId, applied_player: s.profiles.username, applied: apply, prev_percent: apply && ex ? ex.percent : null, prev_video: apply && ex ? ex.video : null });
   }
-  await rest(`${table}?id=eq.${x.id}`, { method: 'PATCH', headers: min, body: patch });
+  try { await rest(`${table}?id=eq.${x.id}`, { method: 'PATCH', headers: min, body: patch }); }
+  catch (e) { // si aún no se ejecutó la migración 10, guarda la revisión sin los datos para deshacer
+    if (!patch.applied_level_id) throw e;
+    ['applied_level_id', 'applied_player', 'applied', 'prev_percent', 'prev_video'].forEach(k => delete patch[k]);
+    await rest(`${table}?id=eq.${x.id}`, { method: 'PATCH', headers: min, body: patch });
+  }
   inv(); return { ok: true };
 });
+
+// Deshacer la revisión de un récord: quita (o restaura) lo que se añadió a la lista y lo devuelve a pendiente
+const revertRecord = A(async x => {
+  const [s] = await rest(`submissions?select=*,profiles!user_id(username)&id=eq.${+x.id}`);
+  if (!s) throw new Error('Envío no encontrado.');
+  if (s.status === 'pending') throw new Error('Este récord ya está pendiente.');
+  if (s.status === 'accepted') {
+    const pl = s.applied_player || s.profiles?.username || '';
+    let lid = s.applied_level_id;
+    if (!lid) { // revisiones antiguas (antes de la migración 10): busca el nivel por su nombre
+      const l = (await loadDB()).levels.find(l => norm(l.name) === norm(s.level_name) && !!l.plus === !!s.plus) || (await loadDB()).levels.find(l => norm(l.name) === norm(s.level_name));
+      lid = l?.id;
+    }
+    if (lid) {
+      const [ex] = await rest(`records?select=id,percent,video&level_id=eq.${+lid}&player_lc=eq.${enc(norm(pl))}`);
+      const ours = ex && (s.applied || (!s.applied_level_id && ex.percent === (s.percent ?? 100) && (ex.video || '') === (s.video || '')));
+      if (ours) {
+        if (s.prev_percent == null) await rest(`records?id=eq.${ex.id}`, { method: 'DELETE' });
+        else await rest(`records?id=eq.${ex.id}`, { method: 'PATCH', headers: min, body: { percent: s.prev_percent, video: s.prev_video || '' } });
+      }
+    }
+  }
+  const back = { status: 'pending', reviewed_by: null };
+  try { await rest(`submissions?id=eq.${+x.id}`, { method: 'PATCH', headers: min, body: { ...back, applied_level_id: null, applied_player: null, applied: false, prev_percent: null, prev_video: null } }); }
+  catch { await rest(`submissions?id=eq.${+x.id}`, { method: 'PATCH', headers: min, body: back }); }
+  inv(); return { ok: true };
+});
+const revertSimple = (table, from, to) => A(async x => { // devuelve un envío o ticket a su estado anterior
+  const [r] = await rest(`${table}?select=status&id=eq.${+x.id}`);
+  if (!r) throw new Error('No encontrado.');
+  const body = to(r.status);
+  if (!body) throw new Error(from);
+  await rest(`${table}?id=eq.${+x.id}`, { method: 'PATCH', headers: min, body }); inv(); return { ok: true };
+});
+// Retirar algo que envió el propio jugador (solo mientras siga pendiente)
+const withdraw = (table, owner, extra, msg) => async x => {
+  need();
+  const adminDel = table === 'level_submissions' && me.role === 'admin';
+  const d = await rest(`${table}?id=eq.${+x.id}${adminDel ? '' : `&${owner}=eq.${me.id}${extra}`}`, { method: 'DELETE', headers: { Prefer: 'return=representation' } });
+  if (!d || !d.length) throw new Error(msg);
+  inv(); return { ok: true };
+};
+const created = d => ({ ok: true, id: Array.isArray(d) ? d[0]?.id : undefined }); // devuelve el id de lo creado (para "Deshacer")
+const rep = { Prefer: 'return=representation' };
+const hist = (table, q, order) => rest(`${table}?select=*,profiles!${table === 'reports' ? 'reporter_id' : 'user_id'}(username)&${q}&order=${order || 'reviewed_at.desc.nullslast,created_at.desc'}&limit=40`)
+  .catch(() => rest(`${table}?select=*,profiles!${table === 'reports' ? 'reporter_id' : 'user_id'}(username)&${q}&order=created_at.desc&limit=40`));
 
 const H = {
   'GET me': () => me,
@@ -184,17 +236,19 @@ const H = {
     const percent = Math.round(+(x.body.percent ?? 100));
     if (!(percent >= 1 && percent <= 100)) throw new Error('El porcentaje debe estar entre 1 y 100.');
     if (x.body.plus && !(await loadDB()).levels.some(l => l.plus && norm(l.name) === norm(level))) throw new Error('Ese nivel no está en la Lista +.');
-    await rest('submissions', { method: 'POST', headers: min, body: { user_id: me.id, percent, ...(x.body.plus ? { plus: true } : {}), level_name: level, video: video.slice(0, 300), notes: String(x.body.notes || '').slice(0, 300) } }); return { ok: true };
+    return created(await rest('submissions', { method: 'POST', headers: rep, body: { user_id: me.id, percent, ...(x.body.plus ? { plus: true } : {}), level_name: level, video: video.slice(0, 300), notes: String(x.body.notes || '').slice(0, 300) } }));
   },
   'GET submissions': x => !me ? [] : x.id === 'pending' ? rest('submissions?select=*,profiles!user_id(username)&status=eq.pending&order=created_at.asc') : rest(`submissions?select=*&user_id=eq.${me.id}&order=created_at.desc&limit=30`),
   'PUT submissions': review('submissions', true),
+  'DELETE submissions': withdraw('submissions', 'user_id', '&status=eq.pending', 'Ya no se puede retirar: un admin ya revisó este récord.'),
+  'PUT submissions/revert': revertRecord,
   // --- Envíos de niveles ---
   'POST lvsubs': async x => {
     need(); const b = x.body, name = String(b.name || '').trim().slice(0, 60), creator = String(b.creator || '').trim().slice(0, 60), gd = String(b.gdId || '').trim(), video = String(b.video || '').trim();
     if (!name || !creator) throw new Error('Escribe el nombre y el creador del nivel.');
     if (!/^\d{1,12}$/.test(gd)) throw new Error('El ID del nivel debe ser numérico.');
     if (video && !/^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//.test(video)) throw new Error('El vídeo debe ser un enlace de YouTube.');
-    await rest('level_submissions', { method: 'POST', headers: min, body: { user_id: me.id, name, creator, gd_id: gd, video, difficulty: b.difficulty } }); return { ok: true };
+    return created(await rest('level_submissions', { method: 'POST', headers: rep, body: { user_id: me.id, name, creator, gd_id: gd, video, difficulty: b.difficulty } }));
   },
   'GET lvsubs': x => x.id === 'accepted' ? rest('level_submissions?select=*,profiles!user_id(username)&status=eq.accepted&order=pinned_at.desc.nullslast,approved_at.desc&limit=200')
       .catch(() => rest('level_submissions?select=*,profiles!user_id(username)&status=eq.accepted&order=approved_at.desc&limit=200')) // por si aún no se ejecutó la migración 9
@@ -209,7 +263,8 @@ const H = {
     else await rest(`level_favorites?level_id=eq.${+x.id}&user_id=eq.${me.id}`, { method: 'DELETE' });
     return { ok: true };
   },
-  'DELETE lvsubs': A(x => rest(`level_submissions?id=eq.${x.id}`, { method: 'DELETE' })),
+  'DELETE lvsubs': withdraw('level_submissions', 'user_id', '&status=eq.pending', 'Ya no se puede retirar: un admin ya revisó este nivel.'), // los admins pueden quitar cualquiera
+  'PUT lvsubs/revert': revertSimple('level_submissions', 'Este nivel ya está pendiente.', st => st === 'pending' ? null : { status: 'pending', reviewed_by: null, approved_at: null, pinned_at: null }),
   // --- Notificaciones y baneos ---
   'GET notifications': () => me ? rest('notifications?select=*&order=created_at.desc&limit=30') : [],
   'PUT notifications': () => rest(`notifications?user_id=eq.${me.id}&is_read=eq.false`, { method: 'PATCH', headers: min, body: { is_read: true } }),
@@ -219,9 +274,15 @@ const H = {
     const { username = '', hours = 0, reason = '' } = x.body, [p] = await rest(`profiles?select=id&username_lc=eq.${enc(norm(username))}`);
     if (!p) throw new Error('No existe ningún usuario con ese nombre.');
     if (!reason.trim()) throw new Error('Escribe la razón del baneo.');
-    await rest('bans', { method: 'POST', headers: min, body: { user_id: p.id, reason: reason.trim().slice(0, 300), ends_at: hours ? new Date(Date.now() + hours * 3600e3).toISOString() : null, banned_by: me.id } }); return { ok: true };
+    return created(await rest('bans', { method: 'POST', headers: rep, body: { user_id: p.id, reason: reason.trim().slice(0, 300), ends_at: hours ? new Date(Date.now() + hours * 3600e3).toISOString() : null, banned_by: me.id } }));
   }),
   'PUT bans': A(x => rest(`bans?id=eq.${x.id}`, { method: 'PATCH', headers: min, body: { lifted_at: new Date().toISOString() } })),
+  'PUT bans/restore': A(x => rest(`bans?id=eq.${+x.id}`, { method: 'PATCH', headers: min, body: { lifted_at: null } })), // deshace "Quitar baneo"
+  'GET history': A(async () => { // lo último que revisaron los admins, para poder revertirlo
+    const [recs, lvls, reps, msgs, bans] = await Promise.all([hist('submissions', 'status=in.(accepted,rejected)'), hist('level_submissions', 'status=in.(accepted,rejected)'),
+      hist('reports', 'status=in.(resolved,dismissed)'), hist('messages', 'status=in.(read,closed)'), hist('bans', 'lifted_at=not.is.null', 'lifted_at.desc')]);
+    return { recs, lvls, reps, msgs, bans };
+  }),
   'PUT admins': async x => { await rest('rpc/set_admin', { method: 'POST', body: { p_username: x.body.username, p_make: !!x.body.make } }); inv(); return { ok: true }; },
   // --- Lista de demons (admins) ---
   'POST levels': A(async x => {
@@ -256,10 +317,12 @@ const H = {
     if (!REASONS.includes(b.reason)) throw new Error('Elige la infracción.');
     if (details.length < 5) throw new Error('Explica brevemente qué pasó (mínimo 5 caracteres).');
     if (evidence && !/^https?:\/\//.test(evidence)) throw new Error('La evidencia debe ser un enlace que empiece por https://');
-    await rest('reports', { method: 'POST', headers: min, body: { reporter_id: me.id, reported_name: name, reason: b.reason, details, evidence } }); return { ok: true };
+    return created(await rest('reports', { method: 'POST', headers: rep, body: { reporter_id: me.id, reported_name: name, reason: b.reason, details, evidence } }));
   },
   'GET reports': x => !me ? [] : x.id === 'pending' ? rest('reports?select=*,profiles!reporter_id(username)&status=eq.pending&order=created_at.asc&limit=100')
     : rest(`reports?select=*&reporter_id=eq.${me.id}&order=created_at.desc&limit=20`),
+  'DELETE reports': withdraw('reports', 'reporter_id', '&status=eq.pending', 'Ya no se puede retirar: los admins ya revisaron este reporte.'),
+  'PUT reports/revert': revertSimple('reports', 'Este reporte ya está pendiente.', st => st === 'pending' ? null : { status: 'pending', admin_note: null, reviewed_by: null }),
   'PUT reports': A(async x => {
     if (!['resolved', 'dismissed'].includes(x.body.action)) throw new Error('Acción no válida.');
     await rest(`reports?id=eq.${x.id}`, { method: 'PATCH', headers: min, body: { status: x.body.action, admin_note: String(x.body.note || '').trim().slice(0, 500) || null, reviewed_by: me.id } }); return { ok: true };
@@ -268,10 +331,12 @@ const H = {
     need(); const subject = String(x.body.subject || '').trim().slice(0, 80), body = String(x.body.body || '').trim().slice(0, 2000);
     if (!subject) throw new Error('Escribe el asunto.');
     if (body.length < 5) throw new Error('Escribe tu mensaje (mínimo 5 caracteres).');
-    await rest('messages', { method: 'POST', headers: min, body: { user_id: me.id, subject, body } }); return { ok: true };
+    return created(await rest('messages', { method: 'POST', headers: rep, body: { user_id: me.id, subject, body } }));
   },
   'GET messages': x => !me ? [] : x.id === 'inbox' ? rest('messages?select=*,profiles!user_id(username)&status=in.(unread,read)&order=created_at.asc&limit=100')
     : rest(`messages?select=*&user_id=eq.${me.id}&order=created_at.desc&limit=20`),
+  'DELETE messages': withdraw('messages', 'user_id', '&status=neq.closed', 'Ya no se puede retirar: los admins ya respondieron o archivaron este mensaje.'),
+  'PUT messages/revert': revertSimple('messages', 'Este mensaje ya está sin leer.', st => st === 'unread' ? null : st === 'read' ? { status: 'unread', reviewed_by: null } : { status: 'read', reply: null }),
   'PUT messages': A(async x => {
     const a = x.body.action, reply = String(x.body.reply || '').trim().slice(0, 1000);
     const body = a === 'read' ? { status: 'read' } : a === 'close' ? { status: 'closed' } : a === 'reply' && reply ? { status: 'closed', reply } : null;
@@ -373,6 +438,30 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const ytId = u => (String(u).match(/(?:v=|youtu\.be\/|embed\/)([\w-]{11})/) || [])[1];
 const thumb = l => ytId(l.video) ? `style="background-image:url(https://img.youtube.com/vi/${ytId(l.video)}/mqdefault.jpg)"` : '';
 const status = { pending: 'Pendiente', approved: 'Aprobado', accepted: 'Aceptado', rejected: 'Rechazado' };
+const stTag = s => `<span class="tag ${s === 'accepted' ? 'approved' : s}">${status[s] || s}</span>`;
+const dcls = d => 'd-' + norm(d).split(' ')[0]; // color de la etiqueta según la dificultad
+// Fila de nivel (Lista y Lista +): puesto, miniatura, nombre y puntos/lunas
+const lvRow = l => `<a class="row" href="#/level/${l.id}"><div class="rank">#${l.position}</div><div class="thumb" ${thumb(l)}>${ytId(l.video) ? '' : '<span>Sin vídeo</span>'}</div>
+  <div class="info"><h3>${esc(l.name)}</h3><small>por ${esc(l.creator) || '—'}${l.plus ? ` <span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span>` : ''}</small></div>
+  <div class="pts">${l.plus ? `🌙 ${l.moons}` : `${l.points} pts`}</div></a>`;
+// Selector entre páginas hermanas (Lista / Lista +, Puntos / Lunas)
+const switcher = (label, items, cur) => `<nav class="tabs" aria-label="${label}">${items.map(([h, t]) => `<a class="btn alt${h === cur ? ' on' : ''}" href="${h}"${h === cur ? ' aria-current="page"' : ''}>${t}</a>`).join('')}</nav>`;
+// Aviso flotante (se lee también con lector de pantalla)
+function toast(text, ok) {
+  let t = $('#toast'); if (!t) { t = document.createElement('div'); t.id = 'toast'; t.setAttribute('role', 'status'); t.setAttribute('aria-live', 'polite'); document.body.append(t); }
+  t.className = ok ? 'ok' : 'err'; t.textContent = text; t.hidden = false;
+  clearTimeout(toast.k); toast.k = setTimeout(() => { t.hidden = true; }, 3500);
+}
+// Lista de "Mis envíos" con botón para retirar los pendientes
+const mySubs = (subs, lsubs) => {
+  const items = [...subs.map(s => ({ k: 'submissions', t: 'Récord', n: s.level_name, s })), ...lsubs.map(s => ({ k: 'lvsubs', t: 'Nivel', n: s.name, s }))]
+    .sort((a, b) => String(b.s.created_at || '').localeCompare(String(a.s.created_at || '')));
+  return items.length ? `<ul class="ilist">${items.map(({ k, t, n, s }) => `<li class="irow"><div class="irow-main"><span class="kind">${t}${s.plus ? ' · Lista +' : ''}</span>
+    <b>${esc(n)}</b>${s.percent && s.percent < 100 ? ` <span class="tag">${s.percent}%</span>` : ''} ${stTag(s.status)}
+    ${s.mod_note ? `<small>Nota del moderador: ${esc(s.mod_note)}</small>` : ''}${s.created_at ? `<small>${fmt(s.created_at)}</small>` : ''}</div>
+    ${s.status === 'pending' ? `<button class="sm ghost" data-wd="${k}/${s.id}" aria-label="Retirar ${t.toLowerCase()} ${esc(n)}">Retirar</button>` : ''}</li>`).join('')}</ul>`
+    : '<p class="empty">Todavía no enviaste nada.</p>';
+};
 
 const avatar = (p, big) => p.avatar ? `<img class="av${big ? ' big' : ''}" src="${esc(p.avatar)}" alt="">` : `<div class="av${big ? ' big' : ''}">${esc((p.name || '?')[0].toUpperCase())}</div>`;
 const prof = n => `#/player/${encodeURIComponent(n)}`;
@@ -465,50 +554,43 @@ function nav() {
   const h = location.hash || '#/';
   const l = [['#/', 'Lista'], ['#/community', 'Community levels'], ['#/leaderboard', 'Jugadores'], ['#/submit', 'Envíos'], ['#/support', 'Soporte'], ['#/rules', 'Reglas']];
   if (me?.role === 'admin') l.push(['#/admin', 'Admin']);
-  $('#nav').innerHTML = l.map(([u, t]) => `<a href="${u}" class="${h === u ? 'on' : ''}">${t}</a>`).join('')
+  const cur = u => h === u || (u === '#/' && /^#\/(plus|level\/)/.test(h)) || (u === '#/leaderboard' && /^#\/(moons|player\/)/.test(h));
+  $('#nav').innerHTML = l.map(([u, t]) => `<a href="${u}" class="${cur(u) ? 'on' : ''}"${cur(u) ? ' aria-current="page"' : ''}>${t}</a>`).join('')
     + `<a href="${DISCORD}" target="_blank" rel="noopener">Discord</a>`
-    + (me ? `<a href="#/account" class="nav-user${h === '#/account' ? ' on' : ''}"><svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z"/></svg>${esc(me.username)}</a>` : `<a href="#/login">Iniciar sesión</a>`);
+    + (me ? `<a href="#/account" class="nav-user${h === '#/account' ? ' on' : ''}"${h === '#/account' ? ' aria-current="page"' : ''}><svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z"/></svg>${esc(me.username)}</a>` : `<a href="#/login">Iniciar sesión</a>`);
 }
 
-let AT = 'review', AFLASH = '', CT = 'all'; // CT: pestaña de Community Levels (Todos / Likes / Favoritos) // pestaña activa y mensaje del panel de admin
+let AT = 'review', AFLASH = '', AUNDO = null, CT = 'all', SUBT = 'rec', SUPT = 'rep'; // CT: pestaña de Community Levels (Todos / Likes / Favoritos) // pestaña activa y mensaje del panel de admin
+async function listPage(plus) {
+  const all = levels.filter(l => !!l.plus === plus);
+  app.innerHTML = `<h1>${plus ? 'Lista +' : 'Community Demonlist'}</h1><p class="sub">${plus ? 'Easy, Medium y Hard Demons completados por la comunidad. Cada uno da lunas 🌙.' : 'Niveles completados por miembros del servidor'}</p>
+    ${switcher('Listas', [['#/', 'Lista'], ['#/plus', 'Lista +']], plus ? '#/plus' : '#/')}
+    <div class="toolbar"><input id="q" type="search" placeholder="Buscar nivel o creador" aria-label="Buscar nivel" autocomplete="off"></div><div id="rows" class="rows"></div>`;
+  const draw = () => {
+    const q = norm($('#q').value), R = all.filter(l => !q || norm(l.name).includes(q) || norm(l.creator).includes(q));
+    $('#rows').innerHTML = R.map(lvRow).join('') || `<div class="card empty">${all.length ? 'No hay resultados.' : plus ? 'Todavía no hay niveles en la Lista +.' : 'Todavía no hay niveles en la lista.'}</div>`;
+  };
+  $('#q').oninput = draw; draw();
+}
 const views = {
-  async list() {
-    app.innerHTML = `<h1>Community Demonlist</h1><p class="sub">Niveles completados por miembros del servidor</p>
-      <div class="toolbar"><input id="q" placeholder="Buscar nivel" aria-label="Buscar"><a class="btn" href="#/plus" style="margin:0">Lista +</a></div><div id="rows"></div>`;
-    const draw = () => {
-      const q = $('#q').value.toLowerCase();
-      $('#rows').innerHTML = levels.filter(l => !l.plus && l.name.toLowerCase().includes(q)).map(l =>
-        `<a class="row" href="#/level/${l.id}"><div class="rank">#${l.position}</div><div class="thumb" ${thumb(l)}>${ytId(l.video) ? '' : 'Sin vídeo'}</div>
-         <div><h3>${esc(l.name)}</h3><small>por ${esc(l.creator)}</small></div><div class="pts">${l.points} pts</div></a>`).join('') || '<p class="sub">No hay resultados.</p>';
-    };
-    $('#q').oninput = draw; draw();
-  },
+  async list() { return listPage(false); },
   async level(id) {
     const l = levels.find(x => String(x.id) === id);
     if (!l) return app.innerHTML = '<h1>Nivel no encontrado</h1><a href="#/">Volver a la lista</a>';
     const vic = l.victors.filter(v => v.percent === 100), prog = l.victors.filter(v => v.percent < 100), full = vic.length;
-    app.innerHTML = `<a href="${l.plus ? '#/plus' : '#/'}">← ${l.plus ? 'Lista +' : 'Lista'}</a><h1>#${l.position} ${esc(l.name)}</h1><p class="sub">${l.plus ? `Lista + · 🌙 ${l.moons} ${l.moons === 1 ? 'luna' : 'lunas'} · ${esc(l.difficulty)}` : `${l.points} puntos`}</p>
+    app.innerHTML = `<a class="back" href="${l.plus ? '#/plus' : '#/'}">← ${l.plus ? 'Lista +' : 'Lista'}</a><h1>#${l.position} ${esc(l.name)}</h1><p class="sub">${l.plus ? `Lista + · 🌙 ${l.moons} ${l.moons === 1 ? 'luna' : 'lunas'} · <span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span>` : `${l.points} puntos`}</p>
       ${ytId(l.video) ? `<iframe src="https://www.youtube.com/embed/${ytId(l.video)}" allowfullscreen title="Vídeo del nivel"></iframe>` : ''}
       <div class="card grid"><div class="stat"><span>Creador</span><b>${esc(l.creator)}</b></div><div class="stat"><span>ID del nivel</span><b>${esc(l.gdId) || '—'}</b></div>
       <div class="stat"><span>Completado por</span><b>${full} jugadores</b></div></div>
       <h2>Victors (${vic.length})</h2>${vic.length ? `<div class="victors">${vic.map(victorCard).join('')}</div>` : '<div class="card">Todavía nadie de la comunidad ha completado este nivel.</div>'}
       <h2>Progress (${prog.length})</h2>${prog.length ? `<div class="victors">${prog.map(victorCard).join('')}</div>` : '<div class="card">Todavía nadie tiene progreso en este nivel.</div>'}`;
   },
-  async plus() {
-    app.innerHTML = `<a href="#/">← Lista</a><h1>Lista +</h1><p class="sub">Niveles completados por miembros del servidor</p><div class="toolbar"><input id="q" placeholder="Buscar nivel" aria-label="Buscar"></div><div id="rows"></div>`;
-    const draw = () => {
-      const q = $('#q').value.toLowerCase();
-      $('#rows').innerHTML = levels.filter(l => l.plus && l.name.toLowerCase().includes(q)).map(l =>
-        `<a class="row" href="#/level/${l.id}"><div class="rank">#${l.position}</div><div class="thumb" ${thumb(l)}>${ytId(l.video) ? '' : 'Sin vídeo'}</div>
-         <div><h3>${esc(l.name)}</h3><small>por ${esc(l.creator)} · <span class="tag approved">${esc(l.difficulty)}</span></small></div><div class="pts">🌙 ${l.moons}</div></a>`).join('') || '<div class="card">Todavía no hay niveles en la Lista +.</div>';
-    };
-    $('#q').oninput = draw; draw();
-  },
+  async plus() { return listPage(true); },
   async moons() {
     let p;
     try { p = await api('/moons'); } catch (er) { return app.innerHTML = `<h1>Lunas</h1><p class="msg">${esc(er.message)}</p>`; }
-    app.innerHTML = `<h1>Lunas</h1><p class="sub">Los jugadores con más lunas de la Lista +</p>
-      <div class="tabs"><a class="btn alt" href="#/leaderboard">Puntos</a><a class="btn alt on" href="#/moons">🌙 Lunas</a></div>
+    app.innerHTML = `<h1>Jugadores</h1><p class="sub">Los jugadores con más lunas de la Lista +</p>
+      ${switcher('Clasificaciones', [['#/leaderboard', 'Puntos'], ['#/moons', 'Lunas']], '#/moons')}
       <div class="toolbar"><input id="q" placeholder="Buscar jugador" aria-label="Buscar jugador" autocomplete="off"></div><div id="res"></div>`;
     const draw = () => {
       const q = norm($('#q').value), rows = p.filter(x => norm(x.name).includes(q));
@@ -518,8 +600,8 @@ const views = {
   },
   async leaderboard() {
     const p = await api('/leaderboard');
-    app.innerHTML = `<h1>Leaderboard</h1><p class="sub">Los jugadores con mejores estadísticas</p>
-      <div class="tabs"><a class="btn alt on" href="#/leaderboard">Puntos</a><a class="btn alt" href="#/moons">🌙 Lunas</a></div>
+    app.innerHTML = `<h1>Jugadores</h1><p class="sub">Los jugadores con mejores estadísticas</p>
+      ${switcher('Clasificaciones', [['#/leaderboard', 'Puntos'], ['#/moons', 'Lunas']], '#/leaderboard')}
       <div class="toolbar"><input id="q" placeholder="Buscar jugador o perfil" aria-label="Buscar jugador" autocomplete="off"></div><div id="res"></div>`;
     const table = rows => `<div class="card"><table><tr><th>#</th><th>Jugador</th><th>Niveles</th><th>Puntos</th></tr>${rows.map(x => `<tr><td>${x.rank ?? '—'}</td><td><a class="pl" href="${prof(x.name)}">${avatar(x)}${esc(x.name)}</a> ${x.title ? `<span class="tag approved">${esc(x.title)}</span>` : ''}</td><td>${x.levels}</td><td>${x.points}</td></tr>`).join('') || '<tr><td colspan="4">No se encontró ningún perfil.</td></tr>'}</table></div>`;
     let t;
@@ -535,7 +617,7 @@ const views = {
   async player(name) {
     let p;
     try { p = await api('/players/' + enc(name)); } catch { return app.innerHTML = '<h1>Jugador no encontrado</h1><a href="#/leaderboard">Ver jugadores</a>'; }
-    app.innerHTML = `<a href="#/leaderboard">← Jugadores</a>` + profileHTML(p) + (me && norm(me.username) !== norm(p.name) ? `<p style="margin:14px 0 0">${p.pid ? `<button id="fw" class="${p.iFollow ? 'alt' : ''}" style="margin:0 8px 0 0">${p.iFollow ? 'Siguiendo ✓' : 'Seguir'}</button>` : ''}<a class="btn alt" href="#/support/${enc(p.name)}">⚑ Reportar a este usuario</a></p>` : '') + (me?.role !== 'admin' ? '' : `<h2>Administrar jugador</h2><form class="card" id="ap"><div class="grid">
+    app.innerHTML = `<a class="back" href="#/leaderboard">← Jugadores</a>` + profileHTML(p) + (me && norm(me.username) !== norm(p.name) ? `<p style="margin:14px 0 0">${p.pid ? `<button id="fw" class="${p.iFollow ? 'alt' : ''}" style="margin:0 8px 0 0">${p.iFollow ? 'Siguiendo ✓' : 'Seguir'}</button>` : ''}<a class="btn alt" href="#/support/${enc(p.name)}">⚑ Reportar a este usuario</a></p>` : '') + (me?.role !== 'admin' ? '' : `<h2>Administrar jugador</h2><form class="card" id="ap"><div class="grid">
       <div><label>Puntos extra (pueden ser negativos)</label><input name="bonus" type="number" step="0.01" value="${p.bonus}"></div>
       <div><label>Título o rango</label><input name="title" maxlength="30" value="${esc(p.title)}" placeholder="Ej: Moderador, Leyenda"></div></div><button>Guardar</button><div class="msg" id="am"></div></form>`);
     $('#fw')?.addEventListener('click', async () => { try { await api('/follow/' + p.pid, 'POST', { on: !p.iFollow }); views.player(p.name); } catch (er) { alert(er.message); } });
@@ -546,34 +628,42 @@ const views = {
   },
   async submit() {
     if (!me) return app.innerHTML = '<h1>Envíos</h1><p class="sub">Necesitas iniciar sesión para enviar récords y niveles.</p><a class="btn" href="#/login">Iniciar sesión</a>';
-    const ban = (await api('/bans/mine')).find(b => !b.ends_at || new Date(b.ends_at) > new Date());
-    const mainLv = levels.filter(l => !l.plus), plusLv = levels.filter(l => l.plus);
-    let tab = 'rec';
-    const recFields = `<label>Enlace del vídeo</label><input name="vd" placeholder="https://youtube.com/..." required><label>Porcentaje (100 = nivel completado)</label><input name="pc" type="number" min="1" max="100" value="100" required>
-      <label>Notas (opcional)</label><textarea name="nt" rows="3" maxlength="300"></textarea><button>Enviar récord</button><div class="msg" id="m" role="status"></div>`;
+    const [bans, subs, lsubs] = await Promise.all([api('/bans/mine'), api('/submissions/mine'), api('/lvsubs/mine')]);
+    const ban = bans.find(b => !b.ends_at || new Date(b.ends_at) > new Date());
+    const mainLv = levels.filter(l => !l.plus), plusLv = levels.filter(l => l.plus), pend = [...subs, ...lsubs].filter(x => x.status === 'pending').length;
+    const recFields = `<div class="grid"><div><label for="vd">Enlace del vídeo</label><input id="vd" name="vd" type="url" placeholder="https://youtube.com/..." required></div>
+      <div><label for="pc">Porcentaje <small>(100 = completado)</small></label><input id="pc" name="pc" type="number" min="1" max="100" value="100" required></div></div>
+      <label for="nt">Notas <small>(opcional)</small></label><textarea id="nt" name="nt" rows="2" maxlength="300"></textarea><button>Enviar récord</button>`;
+    const forms = {
+      rec: () => `<form class="card" id="f"><label for="lv">Nombre del nivel</label><input id="lv" name="lv" maxlength="60" required list="lvs" placeholder="Escribe el nombre del nivel" autocomplete="off"><datalist id="lvs">${mainLv.map(l => `<option value="${esc(l.name)}">`).join('')}</datalist>${recFields}</form>`,
+      recp: () => plusLv.length ? `<form class="card" id="f"><p class="hint">Easy, Medium y Hard Demons. Con un 100 % ganas lunas 🌙.</p>
+        <label for="lv">Nivel de la Lista +</label><select id="lv" name="lv" required>${plusLv.map(l => `<option value="${esc(l.name)}">#${l.position} ${esc(l.name)} · ${esc(l.difficulty)}</option>`).join('')}</select>${recFields}</form>`
+        : '<div class="card empty">Todavía no hay niveles en la Lista +.</div>',
+      lvl: () => `<form class="card" id="f"><p class="hint">Puedes enviar 1 nivel cada 2 horas.</p><div class="grid">
+        <div><label for="nm">Nombre del nivel</label><input id="nm" name="nm" maxlength="60" required></div><div><label for="cr">Creador</label><input id="cr" name="cr" maxlength="60" required></div>
+        <div><label for="gd">ID del nivel</label><input id="gd" name="gd" inputmode="numeric" pattern="[0-9]{1,12}" required></div>
+        <div><label for="df">Dificultad</label><select id="df" name="df">${DIFFS.map(d => `<option>${d}</option>`).join('')}</select></div></div>
+        <label for="vd">Vídeo de YouTube <small>(opcional)</small></label><input id="vd" name="vd" placeholder="https://youtube.com/..."><button>Enviar nivel</button></form>`,
+      mine: () => `<div class="card">${mySubs(subs, lsubs)}<p class="hint" style="margin:10px 0 0">Puedes retirar un envío mientras siga pendiente.</p></div>`
+    };
+    const tabs = [['rec', 'Récord'], ['recp', 'Récord Lista +'], ['lvl', 'Nivel'], ['mine', `Mis envíos${pend ? ` <span class="cnt" aria-label="${pend} pendientes">${pend}</span>` : ''}`]];
     const draw = () => {
-      const forms = {
-        rec: `<form class="card" id="f"><label>Nombre del nivel</label><input name="lv" maxlength="60" required list="lvs" placeholder="Escribe el nombre del nivel"><datalist id="lvs">${mainLv.map(l => `<option value="${esc(l.name)}">`).join('')}</datalist>${recFields}</form>`,
-        recp: plusLv.length ? `<form class="card" id="f"><p class="sub" style="margin:0 0 4px">Récords para la Lista + (Easy, Medium y Hard Demon). Con un 100 % ganas lunas 🌙.</p>
-          <label>Nivel de la Lista +</label><select name="lv" required>${plusLv.map(l => `<option value="${esc(l.name)}">#${l.position} ${esc(l.name)} · ${esc(l.difficulty)}</option>`).join('')}</select>${recFields}</form>`
-          : '<div class="card">Todavía no hay niveles en la Lista +.</div>',
-        lvl: `<form class="card" id="f"><p class="sub" style="margin:0 0 4px">Solo puedes enviar 1 nivel cada 2 horas.</p><div class="grid">
-          <div><label>Nombre del nivel</label><input name="nm" maxlength="60" required></div><div><label>Creador</label><input name="cr" maxlength="60" required></div>
-          <div><label>ID del nivel</label><input name="gd" inputmode="numeric" pattern="[0-9]{1,12}" required></div>
-          <div><label>Dificultad</label><select name="df">${DIFFS.map(d => `<option>${d}</option>`).join('')}</select></div></div>
-          <label>Vídeo de YouTube (opcional)</label><input name="vd" placeholder="https://youtube.com/..."><button>Enviar nivel</button><div class="msg" id="m" role="status"></div></form>`
-      };
       app.innerHTML = `<h1>Envíos</h1><p class="sub">Envía tus récords y tus niveles a los admins.</p>
-        ${ban ? `<div class="card" style="border-color:var(--red)"><b>Estás baneado ${ban.ends_at ? 'hasta ' + fmt(ban.ends_at) : 'de forma permanente'}.</b><br>Razón: ${esc(ban.reason)}</div>` : ''}
-        <div class="tabs"><button class="alt${tab === 'rec' ? ' on' : ''}" data-t="rec">Enviar récord</button><button class="alt${tab === 'recp' ? ' on' : ''}" data-t="recp">Enviar récord Lista +</button><button class="alt${tab === 'lvl' ? ' on' : ''}" data-t="lvl">Enviar nivel</button></div>${forms[tab]}`;
-      app.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tab = b.dataset.t; draw(); });
+        ${ban ? `<div class="card warn" role="alert"><b>Estás baneado ${ban.ends_at ? 'hasta ' + fmt(ban.ends_at) : 'de forma permanente'}.</b><br>Razón: ${esc(ban.reason)}</div>` : ''}
+        <div class="tabs" role="group" aria-label="Tipo de envío">${tabs.map(([k, t]) => `<button type="button" class="alt${SUBT === k ? ' on' : ''}" aria-pressed="${SUBT === k}" data-t="${k}">${t}</button>`).join('')}</div>
+        ${forms[SUBT]()}<div class="msg" id="m" role="status" aria-live="polite"></div>`;
+      app.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { SUBT = b.dataset.t; SUBT === 'mine' ? views.submit() : draw(); }); // "Mis envíos" se recarga para estar al día
       const fm = $('#f');
       if (fm) fm.onsubmit = async e => {
-        e.preventDefault(); const f = e.target, btn = f.querySelector('button'), m = $('#m'); btn.disabled = true; m.className = 'msg'; m.textContent = '';
+        e.preventDefault(); const f = e.target, btn = f.querySelector('button'), m = $('#m'), kind = SUBT === 'lvl' ? 'lvsubs' : 'submissions'; btn.disabled = true; m.className = 'msg'; m.textContent = '';
         try {
-          if (tab === 'lvl') await api('/lvsubs', 'POST', { name: f.nm.value, creator: f.cr.value, gdId: f.gd.value, video: f.vd.value, difficulty: f.df.value });
-          else await api('/submissions', 'POST', { level: f.lv.value, video: f.vd.value, percent: f.pc.value, notes: f.nt.value, plus: tab === 'recp' });
-          m.className = 'msg ok'; m.textContent = 'Enviado. Un admin lo revisará y te avisaremos en las notificaciones.'; f.reset();
+          const r = SUBT === 'lvl' ? await api('/lvsubs', 'POST', { name: f.nm.value, creator: f.cr.value, gdId: f.gd.value, video: f.vd.value, difficulty: f.df.value })
+            : await api('/submissions', 'POST', { level: f.lv.value, video: f.vd.value, percent: f.pc.value, notes: f.nt.value, plus: SUBT === 'recp' });
+          f.reset(); m.className = 'msg ok';
+          m.innerHTML = `Enviado. Un admin lo revisará y te avisaremos en las notificaciones.${r?.id ? ` <button type="button" class="sm alt" id="undo">Deshacer</button>` : ''}`;
+          $('#undo')?.addEventListener('click', async () => {
+            try { await api(`/${kind}/${r.id}`, 'DELETE'); m.textContent = 'Envío retirado. Los admins ya no lo verán.'; } catch (er) { m.className = 'msg'; m.textContent = er.message; }
+          });
         } catch (er) { m.textContent = er.message; }
         btn.disabled = false;
       };
@@ -589,11 +679,11 @@ const views = {
       <div class="ctabs" role="group" aria-label="Mostrar">${tabs.map(([k, t]) => `<button type="button" class="vote" data-ct="${k}" aria-pressed="${CT === k}">${t}</button>`).join('')}</div></div><div id="rows" aria-live="polite"></div>`;
     const card = l => {
       const c = V.counts[l.id] || { l: 0, d: 0 }, mine = V.mine[l.id], f = fav.has(l.id), pin = !!l.pinned_at;
-      return `<div class="row crow${pin ? ' pinned' : ''}"><a class="thumb" ${thumb(l)} ${l.video ? `href="${esc(l.video)}" target="_blank" rel="noopener nofollow"` : ''}>${ytId(l.video) ? '' : 'Sin vídeo'}</a>
-        <div>${pin ? '<span class="pinbadge">📌 Fijado</span>' : ''}<h3>${esc(l.name)}</h3><small>por ${esc(l.creator)} · ID ${esc(l.gd_id)} · enviado por <a href="${prof(l.profiles?.username)}">${esc(l.profiles?.username)}</a></small></div>
+      return `<div class="row crow${pin ? ' pinned' : ''}"><a class="thumb" ${thumb(l)} ${l.video ? `href="${esc(l.video)}" target="_blank" rel="noopener nofollow" aria-label="Ver vídeo de ${esc(l.name)}"` : ''}>${ytId(l.video) ? '' : '<span>Sin vídeo</span>'}</a>
+        <div class="info">${pin ? '<span class="pinbadge">📌 Fijado</span>' : ''}<h3>${esc(l.name)} <span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span></h3><small>por ${esc(l.creator)} · ID ${esc(l.gd_id)} · enviado por <a href="${prof(l.profiles?.username)}">${esc(l.profiles?.username)}</a></small></div>
         <div class="pts"><button class="vote${mine === 1 ? ' on' : ''}" data-vote="${l.id}" data-v="1" aria-label="Me gusta" aria-pressed="${mine === 1}">👍 ${c.l}</button><button class="vote${mine === -1 ? ' on' : ''}" data-vote="${l.id}" data-v="-1" aria-label="No me gusta" aria-pressed="${mine === -1}">👎 ${c.d}</button>
         <button class="vote fav${f ? ' on' : ''}" data-fav="${l.id}" aria-pressed="${f}" title="${f ? 'Quitar de favoritos' : 'Añadir a favoritos'}">${f ? '★ En favoritos' : '+ Favoritos'}</button>
-        <span class="tag approved">${esc(l.difficulty)}</span>${admin ? `<button class="sm alt" data-pin="${l.id}" data-on="${pin ? 0 : 1}">${pin ? 'Desfijar' : '📌 Fijar'}</button><button class="sm alt" data-edc="${l.id}">Editar</button><button class="sm ghost" data-rmc="${l.id}">Quitar</button>` : ''}</div></div>`;
+        ${admin ? `<span class="aact"><button class="sm alt" data-pin="${l.id}" data-on="${pin ? 0 : 1}">${pin ? 'Desfijar' : '📌 Fijar'}</button><button class="sm alt" data-edc="${l.id}">Editar</button><button class="sm ghost" data-rmc="${l.id}">Quitar</button></span>` : ''}</div></div>`;
     };
     const draw = () => {
       const q = norm($('#q').value), d = $('#df').value;
@@ -629,31 +719,42 @@ const views = {
   },
   async support(prefill) {
     if (!me) return app.innerHTML = '<h1>Soporte</h1><p class="sub">Inicia sesión para reportar usuarios o contactar con los admins.</p><a class="btn" href="#/login">Iniciar sesión</a>';
-    let tab = 'rep', mr = [], mm = [];
+    if (prefill) SUPT = 'rep';
+    let mr = [], mm = [];
     const load = async () => { [mr, mm] = await Promise.all([api('/reports/mine'), api('/messages/mine')]); };
     const tkTag = { pending: ['Pendiente', 'pending'], resolved: ['Resuelto', 'approved'], dismissed: ['Descartado', 'rejected'], unread: ['Enviado', 'pending'], read: ['Leído', 'pending'], closed: ['Cerrado', 'approved'] };
     const tk = s => `<span class="tag ${tkTag[s][1]}">${tkTag[s][0]}</span>`;
     const draw = () => {
+      const tickets = [...mr.map(r => ({ k: 'reports', at: r.created_at, open: r.status === 'pending', html: `<span class="kind">Reporte</span><b>${esc(r.reported_name)}</b> ${tk(r.status)} <span class="tag">${esc(r.reason)}</span>
+          ${r.admin_note ? `<small>Nota de los admins: ${esc(r.admin_note)}</small>` : ''}<small>${fmt(r.created_at)}</small>`, id: r.id })),
+        ...mm.map(m => ({ k: 'messages', at: m.created_at, open: m.status !== 'closed', html: `<span class="kind">Mensaje</span><b>${esc(m.subject)}</b> ${tk(m.status)}
+          <p class="pre">${esc(m.body)}</p>${m.reply ? `<small><b>Respuesta:</b> ${esc(m.reply)}</small>` : ''}<small>${fmt(m.created_at)}</small>`, id: m.id }))]
+        .sort((a, b) => String(b.at).localeCompare(String(a.at)));
+      const open = tickets.filter(t => t.open).length;
       const forms = {
-        rep: `<form class="card" id="f"><label>Usuario a reportar</label><input name="nm" required maxlength="40" value="${esc(prefill)}" placeholder="Nombre de perfil">
-          <label>Infracción</label><select name="rs">${REASONS.map(r => `<option>${r}</option>`).join('')}</select>
-          <label>Detalles</label><textarea name="dt" rows="4" maxlength="1000" required placeholder="Explica qué pasó"></textarea>
-          <label>Enlace de evidencia (opcional)</label><input name="ev" placeholder="https://..."><button>Enviar reporte</button><div class="msg" id="m"></div></form>`,
-        msg: `<form class="card" id="f"><label>Asunto</label><input name="sb" required maxlength="80"><label>Mensaje</label><textarea name="bd" rows="6" maxlength="2000" required placeholder="Cuéntanos tu duda o tema"></textarea>
-          <button>Enviar mensaje</button><div class="msg" id="m"></div></form>`,
-        mine: `${mr.map(r => `<div class="card"><b>Reporte: ${esc(r.reported_name)}</b> ${tk(r.status)} <small>${fmt(r.created_at)}</small><div><span class="tag">${esc(r.reason)}</span></div>${r.admin_note ? `<div class="sub" style="margin:6px 0 0">Nota de los admins: ${esc(r.admin_note)}</div>` : ''}</div>`).join('')}
-          ${mm.map(m => `<div class="card"><b>${esc(m.subject)}</b> ${tk(m.status)} <small>${fmt(m.created_at)}</small><div style="white-space:pre-wrap;margin:6px 0">${esc(m.body)}</div>${m.reply ? `<div class="sub" style="margin:6px 0 0"><b>Respuesta:</b> ${esc(m.reply)}</div>` : ''}</div>`).join('')}
-          ${mr.length || mm.length ? '' : '<div class="card">Todavía no has enviado reportes ni mensajes.</div>'}`
+        rep: `<form class="card" id="f"><div class="grid"><div><label for="nm">Usuario a reportar</label><input id="nm" name="nm" required maxlength="40" value="${esc(prefill)}" placeholder="Nombre de perfil"></div>
+          <div><label for="rs">Infracción</label><select id="rs" name="rs">${REASONS.map(r => `<option>${r}</option>`).join('')}</select></div></div>
+          <label for="dt">Detalles</label><textarea id="dt" name="dt" rows="4" maxlength="1000" required placeholder="Explica qué pasó"></textarea>
+          <label for="ev">Enlace de evidencia <small>(opcional)</small></label><input id="ev" name="ev" placeholder="https://..."><button>Enviar reporte</button></form>`,
+        msg: `<form class="card" id="f"><label for="sb">Asunto</label><input id="sb" name="sb" required maxlength="80"><label for="bd">Mensaje</label><textarea id="bd" name="bd" rows="5" maxlength="2000" required placeholder="Cuéntanos tu duda o tema"></textarea>
+          <button>Enviar mensaje</button></form>`,
+        mine: `<div class="card">${tickets.length ? `<ul class="ilist">${tickets.map(t => `<li class="irow"><div class="irow-main">${t.html}</div>${t.open ? `<button class="sm ghost" data-wd="${t.k}/${t.id}">Retirar</button>` : ''}</li>`).join('')}</ul>
+          <p class="hint" style="margin:10px 0 0">Puedes retirar un reporte mientras siga pendiente, y un mensaje mientras no esté respondido ni archivado.</p>` : '<p class="empty">Todavía no has enviado reportes ni mensajes.</p>'}</div>`
       };
+      const tabs = [['rep', 'Reportar usuario'], ['msg', 'Contactar admins'], ['mine', `Mis tickets${open ? ` <span class="cnt" aria-label="${open} abiertos">${open}</span>` : ''}`]];
       app.innerHTML = `<h1>Soporte</h1><p class="sub">Reporta a un usuario o escribe a los administradores.</p>
-        <div class="tabs"><button class="alt${tab === 'rep' ? ' on' : ''}" data-t="rep">Reportar usuario</button><button class="alt${tab === 'msg' ? ' on' : ''}" data-t="msg">Contactar admins</button><button class="alt${tab === 'mine' ? ' on' : ''}" data-t="mine">Mis tickets</button></div>${forms[tab]}`;
-      app.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tab = b.dataset.t; draw(); });
-      if (tab !== 'mine') $('#f').onsubmit = async e => {
-        e.preventDefault(); const f = e.target, btn = f.querySelector('button'), m = $('#m'); btn.disabled = true; m.className = 'msg'; m.textContent = '';
+        <div class="tabs" role="group" aria-label="Soporte">${tabs.map(([k, t]) => `<button type="button" class="alt${SUPT === k ? ' on' : ''}" aria-pressed="${SUPT === k}" data-t="${k}">${t}</button>`).join('')}</div>${forms[SUPT]}<div class="msg" id="m" role="status" aria-live="polite"></div>`;
+      app.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { SUPT = b.dataset.t; draw(); });
+      if (SUPT !== 'mine') $('#f').onsubmit = async e => {
+        e.preventDefault(); const f = e.target, btn = f.querySelector('button'), m = $('#m'), kind = SUPT === 'rep' ? 'reports' : 'messages'; btn.disabled = true; m.className = 'msg'; m.textContent = '';
         try {
-          if (tab === 'rep') await api('/reports', 'POST', { name: f.nm.value, reason: f.rs.value, details: f.dt.value, evidence: f.ev.value });
-          else await api('/messages', 'POST', { subject: f.sb.value, body: f.bd.value });
-          await load(); m.className = 'msg ok'; m.textContent = tab === 'rep' ? 'Reporte enviado. Los admins lo revisarán y te avisaremos.' : 'Mensaje enviado. Los admins lo leerán y, si hace falta, te responderán.'; f.reset();
+          const r = kind === 'reports' ? await api('/reports', 'POST', { name: f.nm.value, reason: f.rs.value, details: f.dt.value, evidence: f.ev.value })
+            : await api('/messages', 'POST', { subject: f.sb.value, body: f.bd.value });
+          await load(); f.reset(); m.className = 'msg ok';
+          m.innerHTML = (kind === 'reports' ? 'Reporte enviado. Los admins lo revisarán y te avisaremos.' : 'Mensaje enviado. Los admins lo leerán y, si hace falta, te responderán.') + (r?.id ? ` <button type="button" class="sm alt" id="undo">Deshacer</button>` : '');
+          $('#undo')?.addEventListener('click', async () => {
+            try { await api(`/${kind}/${r.id}`, 'DELETE'); await load(); m.textContent = kind === 'reports' ? 'Reporte retirado.' : 'Mensaje retirado.'; } catch (er) { m.className = 'msg'; m.textContent = er.message; }
+          });
         } catch (er) { m.textContent = er.message; }
         btn.disabled = false;
       };
@@ -677,13 +778,11 @@ const views = {
     if (!me) return location.hash = '#/login';
     const [p, subs, lsubs] = await Promise.all([api('/players/' + enc(me.username)), api('/submissions/mine'), api('/lvsubs/mine')]);
     const pr = p.profile || {};
-    const st = s => `<span class="tag ${s === 'accepted' ? 'approved' : s}">${status[s]}</span>`;
-    const mine = [...subs.map(s => ({ t: 'Récord', n: s.level_name, s })), ...lsubs.map(s => ({ t: 'Nivel', n: s.name, s }))];
     app.innerHTML = profileHTML(p) + `<h2>Editar perfil</h2><form class="card" id="ep"><p class="sub" style="margin:0 0 6px">Tu foto de perfil se toma de tu cuenta de Discord. Si la cambiaste, <a href="${AUTH_URL}">actualízala aquí</a> (vuelves a entrar con Discord y se sincroniza).</p>
       <label>Nota del perfil</label><textarea name="bio" rows="3" maxlength="300">${esc(pr.bio)}</textarea>
       ${Object.entries(socials).map(([k, n]) => `<label>${n}</label><input name="${k}" placeholder="https://..." value="${esc(pr.links?.[k])}">`).join('')}
       <button>Guardar perfil</button><div class="msg" id="pm2"></div></form>
-      <h2>Mis envíos</h2><div class="card">${mine.map(({ t, n, s }) => `<div>${t}: ${esc(n)}${s.plus ? ' (Lista +)' : ''}${s.percent && s.percent < 100 ? ' ' + s.percent + '%' : ''} ${st(s.status)} ${s.mod_note ? `<small>— ${esc(s.mod_note)}</small>` : ''}</div>`).join('') || 'Todavía no enviaste nada.'}</div>
+      <h2>Mis envíos</h2><div class="card">${mySubs(subs, lsubs)}</div>
       <button id="out" class="ghost">Cerrar sesión</button>`;
     $('#ep').onsubmit = async e => {
       e.preventDefault(); const f = e.target;
@@ -696,7 +795,7 @@ const views = {
   },
   async admin() {
     if (me?.role !== 'admin') return app.innerHTML = '<h1>Acceso denegado</h1>';
-    const [pend, lpend, bansAll, rpend, minbox] = await Promise.all([api('/submissions/pending'), api('/lvsubs/pending'), api('/bans/active'), api('/reports/pending'), api('/messages/inbox')]);
+    const [pend, lpend, bansAll, rpend, minbox, hist] = await Promise.all([api('/submissions/pending'), api('/lvsubs/pending'), api('/bans/active'), api('/reports/pending'), api('/messages/inbox'), api('/history').catch(() => null)]);
     const bans = bansAll.filter(b => !b.ends_at || new Date(b.ends_at) > new Date());
     const main = levels.filter(l => !l.plus), plus = levels.filter(l => l.plus);
     const opts = list => list.map(l => `<option value="${l.id}">#${l.position} ${esc(l.name)}</option>`).join('');
@@ -714,7 +813,7 @@ const views = {
       ${s.notes ? `<p class="it-n">Nota del jugador: ${esc(s.notes)}</p>` : ''}${s.mod_note ? `<p class="it-n">Tu nota: ${esc(s.mod_note)}</p>` : ''}
       <div class="it-f"><select data-lv aria-label="Nivel donde añadir el récord">${levelOpts(s)}</select>${note('Nota para el jugador (opcional)')}
       <button class="sm" data-act="accepted">Aceptar</button><button class="sm ghost" data-act="rejected">Rechazar</button><button class="sm alt" data-act="note">Enviar nota</button></div></article>`;
-    const lvlItem = l => `<article class="card it" data-l="${l.id}"><div class="it-h"><b>${esc(l.name)}</b> por ${esc(l.creator)} · ID ${esc(l.gd_id)} <span class="tag approved">${esc(l.difficulty)}</span> enviado por ${user(l.profiles?.username)}${l.video ? ` <a href="${esc(l.video)}" target="_blank" rel="noopener nofollow">Ver vídeo</a>` : ''}</div>
+    const lvlItem = l => `<article class="card it" data-l="${l.id}"><div class="it-h"><b>${esc(l.name)}</b> por ${esc(l.creator)} · ID ${esc(l.gd_id)} <span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span> enviado por ${user(l.profiles?.username)}${l.video ? ` <a href="${esc(l.video)}" target="_blank" rel="noopener nofollow">Ver vídeo</a>` : ''}</div>
       ${l.mod_note ? `<p class="it-n">Tu nota: ${esc(l.mod_note)}</p>` : ''}
       <div class="it-f">${note('Nota para el jugador (opcional)')}<button class="sm" data-act="accepted">Aceptar</button><button class="sm ghost" data-act="rejected">Rechazar</button><button class="sm alt" data-act="note">Enviar nota</button></div></article>`;
     const repItem = r => `<article class="card it" data-r="${r.id}"><div class="it-h"><b>${user(r.reported_name)}</b> <span class="tag pending">${esc(r.reason)}</span> reportado por ${user(r.profiles?.username)} · ${fmt(r.created_at)}</div>
@@ -735,7 +834,20 @@ const views = {
       <div class="m-act"><button class="sm alt" data-edl="${l.id}" aria-label="Editar ${esc(l.name)}">Editar</button><button class="sm" data-mv="${l.id}" aria-label="Mover ${esc(l.name)}">Mover</button><button class="sm ghost" data-del="${l.id}" aria-label="Eliminar ${esc(l.name)}">Eliminar</button></div>
       <details class="m-v"><summary>Victors y progreso (${l.victors.length})</summary><div class="chips">${l.victors.map(v => `<span class="chip"><a href="${prof(v.user)}">${esc(v.user)}</a> <span class="tag ${v.percent === 100 ? 'approved' : 'pending'}">${v.percent}%</span><button class="sm alt" data-edv="${v.id}" aria-label="Editar victor de ${esc(v.user)}">Editar</button><button class="sm ghost" data-rm="${v.id}" aria-label="Quitar a ${esc(v.user)}">Quitar</button></span>`).join('') || '<span class="empty">Sin jugadores todavía</span>'}</div></details></div>`;
     const manage = (id, title, list) => `${head(title, list.length)}<input class="mfilter" type="search" data-mf="${id}" placeholder="Filtrar por nombre, creador o ID" aria-label="Filtrar ${title}"><div id="${id}">${list.map(mrow).join('') || empty('Todavía no hay niveles.')}</div>`;
+    const hstat = { accepted: ['Aceptado', 'approved'], rejected: ['Rechazado', 'rejected'], resolved: ['Resuelto', 'approved'], dismissed: ['Descartado', 'rejected'], read: ['Leído', 'pending'], closed: ['Respondido / archivado', 'approved'] };
+    const htag = st => `<span class="tag ${hstat[st]?.[1] || ''}">${hstat[st]?.[0] || esc(st)}</span>`;
+    const when = x => x.reviewed_at || x.lifted_at ? ` · ${fmt(x.reviewed_at || x.lifted_at)}` : '';
+    const hrow = (kind, main, url, label = 'Revertir', hint = 'Vuelve a quedar pendiente') => `<li class="irow"><div class="irow-main"><span class="kind">${kind}</span>${main}</div><button class="sm alt" data-rv="${url}" title="${hint}">${label}</button></li>`;
+    const hsec = (title, list) => `${head(title, list.length)}${list.length ? `<ul class="ilist card">${list.join('')}</ul>` : empty('Nada por aquí todavía.')}`;
+    const H2 = hist || { recs: [], lvls: [], reps: [], msgs: [], bans: [] };
+    const histPanel = `<p class="hint">Lo último que revisaron los admins. <b>Revertir</b> lo devuelve a pendiente y deshace sus cambios (por ejemplo, quita de la lista el récord que se añadió al aceptarlo).</p>
+      ${hsec('Récords revisados', H2.recs.map(x => hrow('Récord', `${user(x.profiles?.username)} → <b>${esc(x.level_name)}</b> <span class="tag">${x.percent ?? 100}%</span>${x.plus ? ' <span class="tag plus">Lista +</span>' : ''} ${htag(x.status)}<small>${x.mod_note ? 'Nota: ' + esc(x.mod_note) : ''}${when(x)}</small>`, `/submissions/${x.id}/revert`)))}
+      ${hsec('Niveles revisados', H2.lvls.map(x => hrow('Nivel', `<b>${esc(x.name)}</b> por ${esc(x.creator)} · enviado por ${user(x.profiles?.username)} ${htag(x.status)}<small>${x.status === 'accepted' ? 'Está en Community Levels' : ''}${when(x)}</small>`, `/lvsubs/${x.id}/revert`)))}
+      ${hsec('Reportes revisados', H2.reps.map(x => hrow('Reporte', `<b>${esc(x.reported_name)}</b> <span class="tag">${esc(x.reason)}</span> ${htag(x.status)}<small>de ${esc(x.profiles?.username)}${when(x)}</small>`, `/reports/${x.id}/revert`)))}
+      ${hsec('Mensajes atendidos', H2.msgs.map(x => hrow('Mensaje', `<b>${esc(x.subject)}</b> de ${user(x.profiles?.username)} ${htag(x.status)}<small>${x.reply ? 'Respuesta: ' + esc(x.reply) : ''}${when(x)}</small>`, `/messages/${x.id}/revert`, 'Revertir', x.status === 'read' ? 'Vuelve a quedar sin leer' : 'Se reabre y se borra la respuesta')))}
+      ${hsec('Baneos quitados', H2.bans.map(x => hrow('Baneo', `<b>${esc(x.profiles?.username)}</b> · ${esc(x.reason)}<small>${x.ends_at ? 'hasta ' + fmt(x.ends_at) : 'permanente'}${when(x)}</small>`, `/bans/${x.id}/restore`, 'Volver a banear', 'Restaura el baneo')))}`;
     const P = {
+      history: histPanel,
       review: `${head('Récords pendientes', pend.length)}${pend.map(recItem).join('') || empty('No hay récords pendientes.')}${head('Niveles enviados pendientes', lpend.length)}${lpend.map(lvlItem).join('') || empty('No hay niveles pendientes.')}`,
       support: `${head('Reportes pendientes', rpend.length)}${rpend.map(repItem).join('') || empty('No hay reportes pendientes.')}${head('Mensajes de usuarios', minbox.length)}${minbox.map(msgItem).join('') || empty('No hay mensajes pendientes.')}`,
       bans: `${head('Baneos')}${fBan}${head('Baneos activos', bans.length)}<ul class="bans">${bans.map(b => `<li class="ban"><span><b>${esc(b.profiles?.username)}</b> · ${b.ends_at ? 'hasta ' + fmt(b.ends_at) : 'permanente'} · ${esc(b.reason)}</span><button class="sm alt" data-unban="${b.id}" aria-label="Quitar baneo a ${esc(b.profiles?.username)}">Quitar baneo</button></li>`).join('')}</ul>${bans.length ? '' : empty('No hay baneos activos.')}`,
@@ -743,20 +855,21 @@ const views = {
       plus: `<div class="two"><section>${head('Añadir un nivel a la Lista +')}${fLevelPlus}</section><section>${head('Añadir jugador a la Lista +')}${fPlayer('pp', plus, 'Añadir jugador a un nivel de la Lista +')}</section></div>${manage('m-plus', 'Gestionar Lista +', plus)}`,
       community: `${head('Añadir un nivel de la comunidad')}${fComm}`
     };
-    const tabs = [['review', 'Revisión', pend.length + lpend.length], ['support', 'Soporte', rpend.length + minbox.length], ['bans', 'Baneos'], ['list', 'Lista'], ['plus', 'Lista +'], ['community', 'Comunidad']];
+    const tabs = [['review', 'Revisión', pend.length + lpend.length], ['support', 'Soporte', rpend.length + minbox.length], ['bans', 'Baneos'], ['list', 'Lista'], ['plus', 'Lista +'], ['community', 'Comunidad'], ['history', 'Historial']];
     if (me.owner) { tabs.push(['admins', 'Admins']); P.admins = `${head('Administradores')}<form class="card af" id="ad" aria-label="Dar o quitar rango de admin">${fl('Nombre de perfil', '<input name="us" required>')}<button>Dar rango admin</button><button type="button" class="alt" id="adx">Quitar rango admin</button></form>`; }
     if (!tabs.some(t => t[0] === AT)) AT = 'review';
-    const flashNow = AFLASH; AFLASH = '';
+    const flashNow = AFLASH, undoNow = AUNDO; AFLASH = ''; AUNDO = null;
     app.innerHTML = `<div id="adm" class="adm"><h1>Panel de administración</h1><p class="sub">Revisa envíos, gestiona las listas y modera la comunidad.</p>
-      <div id="admsg" class="msg${flashNow ? ' ok' : ''}" role="status" aria-live="polite">${flashNow}</div>
+      <div id="admsg" class="msg${flashNow ? ' ok' : ''}" role="status" aria-live="polite">${esc(flashNow)}${undoNow ? ' <button type="button" class="sm alt" data-undo="1">Deshacer</button>' : ''}</div>
       <div class="atabs" role="tablist" aria-label="Secciones del panel">${tabs.map(([k, t, n]) => `<button type="button" class="at" role="tab" id="t-${k}" aria-controls="p-${k}" aria-selected="${AT === k}" tabindex="${AT === k ? 0 : -1}" data-at="${k}">${t}${n ? ` <span class="cnt" aria-label="${n} pendientes">${n}</span>` : ''}</button>`).join('')}</div>
       ${tabs.map(([k]) => `<div role="tabpanel" id="p-${k}" aria-labelledby="t-${k}" tabindex="0"${AT === k ? '' : ' hidden'}>${P[k]}</div>`).join('')}</div>`;
 
     const adm = $('#adm');
     const flash = (t, ok) => { const el = $('#admsg'); el.className = 'msg' + (ok ? ' ok' : ''); el.textContent = t; };
-    const run = async (fn, ok) => { // ejecuta una acción, recarga el panel y avisa del resultado
-      try { await fn(); AFLASH = ok || 'Hecho.'; const y = scrollY; levels = await api('/levels'); await views.admin(); scrollTo(0, y); } catch (er) { flash(er.message); }
+    const run = async (fn, ok, undo) => { // ejecuta una acción, recarga el panel y avisa del resultado (con "Deshacer" si se puede)
+      try { const r = await fn(); AFLASH = ok || 'Hecho.'; AUNDO = undo ? undo(r) : null; const y = scrollY; levels = await api('/levels'); await views.admin(); scrollTo(0, y); } catch (er) { flash(er.message); }
     };
+    const put = url => () => ({ url, method: 'PUT' });
     const showTab = (k, focus) => {
       AT = k;
       app.querySelectorAll('[data-at]').forEach(b => { const on = b.dataset.at === k; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; if (on && focus) b.focus(); });
@@ -770,18 +883,22 @@ const views = {
       const b = e.target.closest('button'); if (!b) return;
       const box = b.closest('[data-s],[data-l],[data-r],[data-m]');
       if (b.dataset.at) return showTab(b.dataset.at);
+      if (b.dataset.undo && undoNow) return run(() => api(undoNow.url, undoNow.method), 'Acción deshecha.');
+      if (b.dataset.rv) { if (await confirmBox('¿Revertir esta acción?', 'Revertir')) run(() => api(b.dataset.rv, 'PUT'), 'Acción revertida.'); return; }
       if (b.dataset.act && box) {
         const rec = !!box.dataset.s, nt = box.querySelector('[data-note]').value;
         if (b.dataset.act === 'note' && !nt.trim()) return flash('Escribe la nota primero.');
-        return run(() => api(`/${rec ? 'submissions' : 'lvsubs'}/${box.dataset.s || box.dataset.l}`, 'PUT', { action: b.dataset.act, note: nt, levelId: box.querySelector('[data-lv]')?.value }), { accepted: 'Envío aceptado.', rejected: 'Envío rechazado.', note: 'Nota enviada.' }[b.dataset.act]);
+        const sid = box.dataset.s || box.dataset.l, kind = rec ? 'submissions' : 'lvsubs';
+        return run(() => api(`/${kind}/${sid}`, 'PUT', { action: b.dataset.act, note: nt, levelId: box.querySelector('[data-lv]')?.value }), { accepted: 'Envío aceptado.', rejected: 'Envío rechazado.', note: 'Nota enviada.' }[b.dataset.act],
+          b.dataset.act === 'note' ? null : put(`/${kind}/${sid}/revert`));
       }
-      if (b.dataset.ra && box) return run(() => api('/reports/' + box.dataset.r, 'PUT', { action: b.dataset.ra, note: box.querySelector('[data-note]').value }), b.dataset.ra === 'resolved' ? 'Reporte resuelto.' : 'Reporte descartado.');
+      if (b.dataset.ra && box) return run(() => api('/reports/' + box.dataset.r, 'PUT', { action: b.dataset.ra, note: box.querySelector('[data-note]').value }), b.dataset.ra === 'resolved' ? 'Reporte resuelto.' : 'Reporte descartado.', put(`/reports/${box.dataset.r}/revert`));
       if (b.dataset.ma && box) {
         const reply = box.querySelector('[data-reply]').value;
         if (b.dataset.ma === 'reply' && !reply.trim()) return flash('Escribe la respuesta primero.');
-        return run(() => api('/messages/' + box.dataset.m, 'PUT', { action: b.dataset.ma, reply }), { reply: 'Respuesta enviada.', read: 'Marcado como leído.', close: 'Mensaje archivado.' }[b.dataset.ma]);
+        return run(() => api('/messages/' + box.dataset.m, 'PUT', { action: b.dataset.ma, reply }), { reply: 'Respuesta enviada.', read: 'Marcado como leído.', close: 'Mensaje archivado.' }[b.dataset.ma], put(`/messages/${box.dataset.m}/revert`));
       }
-      if (b.dataset.unban) return run(() => api('/bans/' + b.dataset.unban, 'PUT'), 'Baneo quitado.');
+      if (b.dataset.unban) return run(() => api('/bans/' + b.dataset.unban, 'PUT'), 'Baneo quitado.', put(`/bans/${b.dataset.unban}/restore`));
       if (b.dataset.rm) { if (await confirmBox('¿Quitar a este jugador del nivel?', 'Quitar')) run(() => api('/records/' + b.dataset.rm, 'DELETE'), 'Jugador quitado.'); return; }
       if (b.dataset.del) { if (await confirmBox('¿Eliminar este nivel? También se borrarán sus victors.', 'Eliminar')) run(() => api('/levels/' + b.dataset.del, 'DELETE'), 'Nivel eliminado.'); return; }
       if (b.dataset.mv) { const p = prompt('Nueva posición:'); if (p) run(() => api(`/levels/${b.dataset.mv}/move`, 'PUT', { position: +p }), 'Nivel movido.'); return; }
@@ -789,7 +906,7 @@ const views = {
     };
     adm.onsubmit = e => {
       e.preventDefault(); const f = e.target, g = n => f.elements[n]?.value ?? '';
-      if (f.id === 'bn') return run(() => api('/bans', 'POST', { username: g('us'), hours: g('h') ? +g('h') : 0, reason: g('rs') }), 'Usuario baneado.');
+      if (f.id === 'bn') return run(() => api('/bans', 'POST', { username: g('us'), hours: g('h') ? +g('h') : 0, reason: g('rs') }), 'Usuario baneado.', r => r?.id ? { url: `/bans/${r.id}`, method: 'PUT' } : null);
       if (f.id === 'ad') return setAdmin(true);
       if (f.id === 'pl' || f.id === 'pp') return run(() => api(`/levels/${g('lv')}/victors`, 'POST', { user: g('us'), percent: +g('pc'), video: g('vd') }), 'Jugador añadido.');
       if (f.id === 'nl') return run(() => api('/levels', 'POST', { name: g('nm'), position: g('ps'), creator: g('cr'), gdId: g('gd'), video: g('vd') }), 'Nivel añadido a la Lista.');
@@ -824,7 +941,15 @@ const art = document.querySelector('.bg-art');
 if (art && !matchMedia('(prefers-reduced-motion: reduce)').matches)
   addEventListener('pointermove', e => { art.style.setProperty('--px', ((e.clientX / innerWidth - .5) * -26) + 'px'); art.style.setProperty('--py', ((e.clientY / innerHeight - .5) * -26) + 'px'); });
 
-app.addEventListener('click', e => {
+app.addEventListener('click', async e => {
+  const w = e.target.closest('[data-wd]');
+  if (w) { // el jugador retira algo que envió
+    if (!await confirmBox('¿Retirar este envío? Los admins ya no lo verán.', 'Retirar')) return;
+    w.disabled = true; const y = scrollY;
+    try { await api('/' + w.dataset.wd, 'DELETE'); await route(); scrollTo(0, y); toast('Retirado correctamente.', true); }
+    catch (er) { w.disabled = false; toast(er.message); }
+    return;
+  }
   const b = e.target.closest('[data-edv],[data-edl],[data-edc]'); if (!b) return;
   if (b.dataset.edv) editVictor(+b.dataset.edv); else editLevel(b.dataset.edl ? 'l' : 'c', b.dataset.edl || b.dataset.edc);
 });
@@ -850,3 +975,18 @@ document.addEventListener('click', e => { const p = document.querySelector('.bel
 setInterval(() => { if (!document.hidden && me && document.querySelector('.bellpanel')?.hidden !== false) refreshBell(); }, 60000);
 
 window.addEventListener('error', () => { if (!app.textContent.trim() || /Cargando/.test(app.textContent)) app.innerHTML = '<p class="msg">No se pudo cargar la página. Actualiza tu navegador o prueba a abrirla en otro.</p>'; });
+
+// Secreto: al pulsar la esquina inferior derecha aparece el cubo durante 3 segundos
+(() => {
+  const b = $('#secret'); if (!b) return; let busy = false;
+  b.onclick = () => {
+    if (busy) return; busy = true;
+    const d = document.createElement('div'); d.className = 'secret-cube'; d.setAttribute('aria-hidden', 'true');
+    d.innerHTML = '<img src="img/secreto.png" alt="" width="128" height="128">';
+    document.body.append(d);
+    setTimeout(() => d.classList.add('out'), 2700); // se desvanece al final de los 3 segundos
+    setTimeout(() => { d.remove(); busy = false; }, 3000);
+  };
+})();
+// Enlace "Saltar al contenido" (no cambia la ruta, solo mueve el foco)
+$('.skip')?.addEventListener('click', e => { e.preventDefault(); app.focus(); });
