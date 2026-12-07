@@ -183,7 +183,8 @@ const H = {
     if (!/^https?:\/\//.test(video)) throw new Error('Añade un enlace de vídeo válido (https://...).');
     const percent = Math.round(+(x.body.percent ?? 100));
     if (!(percent >= 1 && percent <= 100)) throw new Error('El porcentaje debe estar entre 1 y 100.');
-    await rest('submissions', { method: 'POST', headers: min, body: { user_id: me.id, percent, level_name: level, video: video.slice(0, 300), notes: String(x.body.notes || '').slice(0, 300) } }); return { ok: true };
+    if (x.body.plus && !(await loadDB()).levels.some(l => l.plus && norm(l.name) === norm(level))) throw new Error('Ese nivel no está en la Lista +.');
+    await rest('submissions', { method: 'POST', headers: min, body: { user_id: me.id, percent, ...(x.body.plus ? { plus: true } : {}), level_name: level, video: video.slice(0, 300), notes: String(x.body.notes || '').slice(0, 300) } }); return { ok: true };
   },
   'GET submissions': x => !me ? [] : x.id === 'pending' ? rest('submissions?select=*,profiles!user_id(username)&status=eq.pending&order=created_at.asc') : rest(`submissions?select=*&user_id=eq.${me.id}&order=created_at.desc&limit=30`),
   'PUT submissions': review('submissions', true),
@@ -460,6 +461,7 @@ function nav() {
     + (me ? `<a href="#/account" class="nav-user${h === '#/account' ? ' on' : ''}"><svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z"/></svg>${esc(me.username)}</a>` : `<a href="#/login">Iniciar sesión</a>`);
 }
 
+let AT = 'review', AFLASH = ''; // pestaña activa y mensaje del panel de admin
 const views = {
   async list() {
     app.innerHTML = `<h1>Community Demonlist</h1><p class="sub">Niveles completados por miembros del servidor</p>
@@ -494,7 +496,8 @@ const views = {
     $('#q').oninput = draw; draw();
   },
   async moons() {
-    const p = await api('/moons');
+    let p;
+    try { p = await api('/moons'); } catch (er) { return app.innerHTML = `<h1>Lunas</h1><p class="msg">${esc(er.message)}</p>`; }
     app.innerHTML = `<h1>Lunas</h1><p class="sub">Los jugadores con más lunas de la Lista +</p>
       <div class="tabs"><a class="btn alt" href="#/leaderboard">Puntos</a><a class="btn alt on" href="#/moons">🌙 Lunas</a></div>
       <div class="toolbar"><input id="q" placeholder="Buscar jugador" aria-label="Buscar jugador" autocomplete="off"></div><div id="res"></div>`;
@@ -535,26 +538,32 @@ const views = {
   async submit() {
     if (!me) return app.innerHTML = '<h1>Envíos</h1><p class="sub">Necesitas iniciar sesión para enviar récords y niveles.</p><a class="btn" href="#/login">Iniciar sesión</a>';
     const ban = (await api('/bans/mine')).find(b => !b.ends_at || new Date(b.ends_at) > new Date());
-    const diffs = DIFFS;
+    const mainLv = levels.filter(l => !l.plus), plusLv = levels.filter(l => l.plus);
     let tab = 'rec';
+    const recFields = `<label>Enlace del vídeo</label><input name="vd" placeholder="https://youtube.com/..." required><label>Porcentaje (100 = nivel completado)</label><input name="pc" type="number" min="1" max="100" value="100" required>
+      <label>Notas (opcional)</label><textarea name="nt" rows="3" maxlength="300"></textarea><button>Enviar récord</button><div class="msg" id="m" role="status"></div>`;
     const draw = () => {
-      app.innerHTML = `<h1>Envíos</h1><p class="sub">Envía tus récords y tus niveles a los admins.</p>
-        ${ban ? `<div class="card" style="border-color:var(--red)"><b>Estás baneado ${ban.ends_at ? 'hasta ' + fmt(ban.ends_at) : 'de forma permanente'}.</b><br>Razón: ${esc(ban.reason)}</div>` : ''}
-        <div class="tabs"><button class="alt${tab === 'rec' ? ' on' : ''}" data-t="rec">Enviar récord</button><button class="alt${tab === 'lvl' ? ' on' : ''}" data-t="lvl">Enviar nivel</button></div>
-        ${tab === 'rec' ? `<form class="card" id="f"><label>Nombre del nivel</label><input name="lv" maxlength="60" required list="lvs" placeholder="Escribe el nombre del nivel"><datalist id="lvs">${levels.map(l => `<option value="${esc(l.name)}">`).join('')}</datalist>
-          <label>Enlace del vídeo</label><input name="vd" placeholder="https://youtube.com/..." required><label>Porcentaje (100 = nivel completado)</label><input name="pc" type="number" min="1" max="100" value="100" required><label>Notas (opcional)</label><textarea name="nt" rows="3" maxlength="300"></textarea>
-          <button>Enviar récord</button><div class="msg" id="m"></div></form>`
-        : `<form class="card" id="f"><p class="sub" style="margin:0 0 4px">Solo puedes enviar 1 nivel cada 2 horas.</p><div class="grid">
+      const forms = {
+        rec: `<form class="card" id="f"><label>Nombre del nivel</label><input name="lv" maxlength="60" required list="lvs" placeholder="Escribe el nombre del nivel"><datalist id="lvs">${mainLv.map(l => `<option value="${esc(l.name)}">`).join('')}</datalist>${recFields}</form>`,
+        recp: plusLv.length ? `<form class="card" id="f"><p class="sub" style="margin:0 0 4px">Récords para la Lista + (Easy, Medium y Hard Demon). Con un 100 % ganas lunas 🌙.</p>
+          <label>Nivel de la Lista +</label><select name="lv" required>${plusLv.map(l => `<option value="${esc(l.name)}">#${l.position} ${esc(l.name)} · ${esc(l.difficulty)}</option>`).join('')}</select>${recFields}</form>`
+          : '<div class="card">Todavía no hay niveles en la Lista +.</div>',
+        lvl: `<form class="card" id="f"><p class="sub" style="margin:0 0 4px">Solo puedes enviar 1 nivel cada 2 horas.</p><div class="grid">
           <div><label>Nombre del nivel</label><input name="nm" maxlength="60" required></div><div><label>Creador</label><input name="cr" maxlength="60" required></div>
           <div><label>ID del nivel</label><input name="gd" inputmode="numeric" pattern="[0-9]{1,12}" required></div>
-          <div><label>Dificultad</label><select name="df">${diffs.map(d => `<option>${d}</option>`).join('')}</select></div></div>
-          <label>Vídeo de YouTube (opcional)</label><input name="vd" placeholder="https://youtube.com/..."><button>Enviar nivel</button><div class="msg" id="m"></div></form>`}`;
+          <div><label>Dificultad</label><select name="df">${DIFFS.map(d => `<option>${d}</option>`).join('')}</select></div></div>
+          <label>Vídeo de YouTube (opcional)</label><input name="vd" placeholder="https://youtube.com/..."><button>Enviar nivel</button><div class="msg" id="m" role="status"></div></form>`
+      };
+      app.innerHTML = `<h1>Envíos</h1><p class="sub">Envía tus récords y tus niveles a los admins.</p>
+        ${ban ? `<div class="card" style="border-color:var(--red)"><b>Estás baneado ${ban.ends_at ? 'hasta ' + fmt(ban.ends_at) : 'de forma permanente'}.</b><br>Razón: ${esc(ban.reason)}</div>` : ''}
+        <div class="tabs"><button class="alt${tab === 'rec' ? ' on' : ''}" data-t="rec">Enviar récord</button><button class="alt${tab === 'recp' ? ' on' : ''}" data-t="recp">Enviar récord Lista +</button><button class="alt${tab === 'lvl' ? ' on' : ''}" data-t="lvl">Enviar nivel</button></div>${forms[tab]}`;
       app.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tab = b.dataset.t; draw(); });
-      $('#f').onsubmit = async e => {
+      const fm = $('#f');
+      if (fm) fm.onsubmit = async e => {
         e.preventDefault(); const f = e.target, btn = f.querySelector('button'), m = $('#m'); btn.disabled = true; m.className = 'msg'; m.textContent = '';
         try {
-          if (tab === 'rec') await api('/submissions', 'POST', { level: f.lv.value, video: f.vd.value, percent: f.pc.value, notes: f.nt.value });
-          else await api('/lvsubs', 'POST', { name: f.nm.value, creator: f.cr.value, gdId: f.gd.value, video: f.vd.value, difficulty: f.df.value });
+          if (tab === 'lvl') await api('/lvsubs', 'POST', { name: f.nm.value, creator: f.cr.value, gdId: f.gd.value, video: f.vd.value, difficulty: f.df.value });
+          else await api('/submissions', 'POST', { level: f.lv.value, video: f.vd.value, percent: f.pc.value, notes: f.nt.value, plus: tab === 'recp' });
           m.className = 'msg ok'; m.textContent = 'Enviado. Un admin lo revisará y te avisaremos en las notificaciones.'; f.reset();
         } catch (er) { m.textContent = er.message; }
         btn.disabled = false;
@@ -650,7 +659,7 @@ const views = {
       <label>Nota del perfil</label><textarea name="bio" rows="3" maxlength="300">${esc(pr.bio)}</textarea>
       ${Object.entries(socials).map(([k, n]) => `<label>${n}</label><input name="${k}" placeholder="https://..." value="${esc(pr.links?.[k])}">`).join('')}
       <button>Guardar perfil</button><div class="msg" id="pm2"></div></form>
-      <h2>Mis envíos</h2><div class="card">${mine.map(({ t, n, s }) => `<div>${t}: ${esc(n)}${s.percent && s.percent < 100 ? ' ' + s.percent + '%' : ''} ${st(s.status)} ${s.mod_note ? `<small>— ${esc(s.mod_note)}</small>` : ''}</div>`).join('') || 'Todavía no enviaste nada.'}</div>
+      <h2>Mis envíos</h2><div class="card">${mine.map(({ t, n, s }) => `<div>${t}: ${esc(n)}${s.plus ? ' (Lista +)' : ''}${s.percent && s.percent < 100 ? ' ' + s.percent + '%' : ''} ${st(s.status)} ${s.mod_note ? `<small>— ${esc(s.mod_note)}</small>` : ''}</div>`).join('') || 'Todavía no enviaste nada.'}</div>
       <button id="out" class="ghost">Cerrar sesión</button>`;
     $('#ep').onsubmit = async e => {
       e.preventDefault(); const f = e.target;
@@ -663,81 +672,117 @@ const views = {
   },
   async admin() {
     if (me?.role !== 'admin') return app.innerHTML = '<h1>Acceso denegado</h1>';
-const [pend, lpend, bansAll, rpend, minbox] = await Promise.all([api('/submissions/pending'), api('/lvsubs/pending'), api('/bans/active'), api('/reports/pending'), api('/messages/inbox')]);
+    const [pend, lpend, bansAll, rpend, minbox] = await Promise.all([api('/submissions/pending'), api('/lvsubs/pending'), api('/bans/active'), api('/reports/pending'), api('/messages/inbox')]);
     const bans = bansAll.filter(b => !b.ends_at || new Date(b.ends_at) > new Date());
-    const lvCard = l => `<section class="lvl-admin">
-        <div class="lvl-thumb" ${thumb(l)}>${ytId(l.video) ? '' : 'Sin vídeo'}<span class="lvl-pos">#${l.position}</span></div>
-        <div class="lvl-body"><div class="lvl-head"><div><h3><a href="#/level/${l.id}">${esc(l.name)}</a></h3><small>por ${esc(l.creator) || '—'} · ID ${esc(l.gdId) || '—'} · ${l.plus ? '🌙 ' + l.moons + ' · ' + esc(l.difficulty) : l.points + ' pts'}</small></div>
-          <div><button class="sm alt" data-edl="${l.id}">Editar</button><button class="sm" data-mv="${l.id}">Mover</button><button class="sm ghost" data-del="${l.id}">Eliminar</button></div></div>
-          <div class="lvl-vic">${l.victors.map(v => `<div class="chip"><a href="${prof(v.user)}">${esc(v.user)}</a> <span class="tag ${v.percent === 100 ? 'approved' : 'pending'}">${v.percent}%</span><button class="sm alt" data-edv="${v.id}">Editar</button><button class="sm ghost" data-rm="${v.id}">Quitar</button></div>`).join('') || '<span class="sub" style="margin:0">Todavía sin victors</span>'}</div></div></section>`;
-    const act = `<input data-note placeholder="Nota para el jugador (opcional)" maxlength="300"><button class="sm" data-act="accepted">Aceptar</button><button class="sm ghost" data-act="rejected">Rechazar</button><button class="sm alt" data-act="note">Enviar nota</button>`;
-    app.innerHTML = `<h1>Panel de administración</h1>
-      <h2>Récords pendientes (${pend.length})</h2>${pend.map(s => `<div class="card" data-s="${s.id}"><b><a href="${prof(s.profiles?.username)}">${esc(s.profiles?.username)}</a></b> → ${esc(s.level_name)} <span class="tag ${s.percent === 100 ? 'approved' : 'pending'}">${s.percent}%</span> · <a href="${esc(s.video)}" target="_blank" rel="noopener nofollow">vídeo</a>
-        ${s.notes ? `<div class="sub" style="margin:4px 0 0">Nota del jugador: ${esc(s.notes)}</div>` : ''}${s.mod_note ? `<div class="sub" style="margin:4px 0 0">Tu nota: ${esc(s.mod_note)}</div>` : ''}
-        <div class="rv"><select data-lv>${levels.map(l => `<option value="${l.id}" ${norm(l.name) === norm(s.level_name) ? 'selected' : ''}>${l.plus ? '[Lista +] ' : ''}#${l.position} ${esc(l.name)}</option>`).join('')}<option value="">(no añadir a la lista)</option></select>${act}</div></div>`).join('') || '<div class="card">No hay récords pendientes.</div>'}
-      <h2>Niveles enviados pendientes (${lpend.length})</h2>${lpend.map(l => `<div class="card" data-l="${l.id}"><b>${esc(l.name)}</b> por ${esc(l.creator)} · ID ${esc(l.gd_id)} · ${esc(l.difficulty)} · enviado por <a href="${prof(l.profiles?.username)}">${esc(l.profiles?.username)}</a>
-        ${l.video ? `· <a href="${esc(l.video)}" target="_blank" rel="noopener nofollow">vídeo</a>` : ''}${l.mod_note ? `<div class="sub" style="margin:4px 0 0">Tu nota: ${esc(l.mod_note)}</div>` : ''}<div class="rv">${act}</div></div>`).join('') || '<div class="card">No hay niveles pendientes.</div>'}
-      <h2>Reportes pendientes (${rpend.length})</h2>${rpend.map(r => `<div class="card" data-r="${r.id}"><b><a href="${prof(r.reported_name)}">${esc(r.reported_name)}</a></b> <span class="tag pending">${esc(r.reason)}</span>
-        <div class="sub" style="margin:4px 0">Reportado por <a href="${prof(r.profiles?.username)}">${esc(r.profiles?.username)}</a> · ${fmt(r.created_at)}</div>
-        <div style="white-space:pre-wrap">${esc(r.details)}</div>${r.evidence ? `<a href="${esc(r.evidence)}" target="_blank" rel="noopener nofollow">Ver evidencia</a>` : ''}
-        <div class="rv"><input data-note placeholder="Nota para quien reportó (opcional)" maxlength="500"><button class="sm" data-ra="resolved">Resolver</button><button class="sm alt" data-ra="dismissed">Descartar</button></div></div>`).join('') || '<div class="card">No hay reportes pendientes.</div>'}
-      <h2>Mensajes de usuarios (${minbox.length})</h2>${minbox.map(m => `<div class="card" data-m="${m.id}"><b>${esc(m.subject)}</b> <span class="tag ${m.status === 'unread' ? 'pending' : ''}">${m.status === 'unread' ? 'Nuevo' : 'Leído'}</span>
-        <div class="sub" style="margin:4px 0">De <a href="${prof(m.profiles?.username)}">${esc(m.profiles?.username)}</a> · ${fmt(m.created_at)}</div><div style="white-space:pre-wrap">${esc(m.body)}</div>
-        <div class="rv"><input data-reply placeholder="Respuesta (opcional, le llegará como notificación)" maxlength="1000"><button class="sm" data-ma="reply">Responder</button><button class="sm alt" data-ma="read">Marcar leído</button><button class="sm ghost" data-ma="close">Archivar</button></div></div>`).join('') || '<div class="card">No hay mensajes pendientes.</div>'}
-      <h2>Baneos</h2><form class="card" id="bn"><div class="grid"><div><label>Usuario (nombre de perfil)</label><input name="u" required></div>
-        <div><label>Duración</label><select name="h"><option value="1">1 hora</option><option value="24">1 día</option><option value="168">7 días</option><option value="720">30 días</option><option value="">Permanente</option></select></div></div>
-        <label>Razón</label><input name="r" required maxlength="300"><button>Banear</button><div class="msg" id="bnm"></div></form>
-      <div class="card">${bans.map(b => `<div class="chip" style="margin:0 8px 8px 0"><b>${esc(b.profiles?.username)}</b> ${b.ends_at ? 'hasta ' + fmt(b.ends_at) : 'permanente'} · ${esc(b.reason)}<button class="sm alt" data-unban="${b.id}">Quitar baneo</button></div>`).join('') || 'No hay baneos activos.'}</div>
-      ${me?.owner ? `<h2>Administradores</h2><form class="card" id="ad"><label>Nombre de perfil</label><input name="u" required><button>Dar rango admin</button> <button type="button" class="alt" id="adx">Quitar rango admin</button><div class="msg" id="adm"></div></form>` : ''}
-      <h2>Añadir jugador a un nivel</h2><form class="card" id="pl"><div class="grid"><div><label>Nivel</label><select name="levelId">${levels.map(l => `<option value="${l.id}">${l.plus ? '[Lista +] ' : ''}#${l.position} ${esc(l.name)}</option>`).join('')}</select></div>
-      <div><label>Jugador</label><input name="user" required maxlength="30"></div><div><label>Porcentaje</label><input name="percent" type="number" min="1" max="100" value="100" required></div>
-      <div><label>Vídeo (opcional)</label><input name="video" placeholder="https://..."></div></div><button>Añadir jugador</button><div class="msg" id="pm"></div></form>
-      <h2>Añadir un nivel a la Lista</h2><form class="card" id="nl"><div class="grid"><div><label>Nombre</label><input name="name" required></div><div><label>Posición (vacío = al final)</label><input name="position" type="number" min="1"></div>
-      <div><label>Creador</label><input name="creator"></div><div><label>ID en Geometry Dash</label><input name="gdId"></div><div><label>Vídeo (YouTube)</label><input name="video"></div></div><button>Añadir a la lista</button></form>
-      <h2>Añadir un nivel a la Lista +</h2><form class="card" id="np"><div class="grid"><div><label>Nombre</label><input name="nm" required maxlength="60"></div><div><label>Posición (vacío = al final)</label><input name="ps" type="number" min="1"></div>
-        <div><label>Creador</label><input name="cr" maxlength="60"></div><div><label>ID en Geometry Dash</label><input name="gd" inputmode="numeric"></div>
-        <div><label>Dificultad</label><select name="df">${PLUS_DIFFS.map(d => `<option>${d}</option>`).join('')}</select></div><div><label>Vídeo (YouTube)</label><input name="vd"></div></div>
-        <button>Añadir a la Lista +</button><div class="msg" id="npm"></div></form>
-      <h2>Añadir un nivel de la comunidad</h2><form class="card" id="nc"><div class="grid"><div><label>Nombre</label><input name="nm" required maxlength="60"></div><div><label>Creador</label><input name="cr" required maxlength="60"></div>
-        <div><label>ID en Geometry Dash</label><input name="gd" inputmode="numeric" required></div><div><label>Dificultad</label><select name="df">${DIFFS.map(d => `<option>${d}</option>`).join('')}</select></div>
-        <div><label>Vídeo de YouTube (opcional)</label><input name="vd" placeholder="https://youtube.com/..."></div><div><label>Enviado por (opcional)</label><input name="by" placeholder="Nombre de perfil"></div></div>
-        <button>Añadir a Community Levels</button><div class="msg" id="ncm"></div></form>
-      <h2>Gestionar lista (${levels.filter(l => !l.plus).length} niveles)</h2>${levels.filter(l => !l.plus).map(lvCard).join('') || '<div class="card">Todavía no hay niveles en la lista.</div>'}
-      <h2>Gestionar Lista + (${levels.filter(l => l.plus).length} niveles)</h2>${levels.filter(l => l.plus).map(lvCard).join('') || '<div class="card">Todavía no hay niveles en la Lista +.</div>'}`;
-    const reload = async () => { levels = await api('/levels'); views.admin(); };
-    app.querySelectorAll('[data-s] [data-act], [data-l] [data-act]').forEach(b => b.onclick = async () => {
-      const box = b.closest('[data-s],[data-l]'), rec = !!box.dataset.s, note = box.querySelector('[data-note]').value;
-      if (b.dataset.act === 'note' && !note.trim()) return alert('Escribe la nota primero.');
-      try { await api(`/${rec ? 'submissions' : 'lvsubs'}/${box.dataset.s || box.dataset.l}`, 'PUT', { action: b.dataset.act, note, levelId: box.querySelector('[data-lv]')?.value }); reload(); } catch (er) { alert(er.message); }
-    });
-    app.querySelectorAll('[data-unban]').forEach(b => b.onclick = async () => { try { await api('/bans/' + b.dataset.unban, 'PUT'); reload(); } catch (er) { alert(er.message); } });
-    app.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => { await api('/records/' + b.dataset.rm, 'DELETE'); reload(); });
-    app.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (confirm('¿Eliminar este nivel de la lista?')) { await api('/levels/' + b.dataset.del, 'DELETE'); reload(); } });
-    app.querySelectorAll('[data-mv]').forEach(b => b.onclick = async () => { const p = prompt('Nueva posición:'); if (p) { await api(`/levels/${b.dataset.mv}/move`, 'PUT', { position: +p }); reload(); } });
-    $('#pl').onsubmit = async e => { e.preventDefault(); const f = e.target; try { await api(`/levels/${f.levelId.value}/victors`, 'POST', { user: f.user.value, percent: +f.percent.value, video: f.video.value }); reload(); } catch (er) { $('#pm').textContent = er.message; } };
-    app.querySelectorAll('[data-r] [data-ra]').forEach(b => b.onclick = async () => {
-      const box = b.closest('[data-r]');
-      try { await api('/reports/' + box.dataset.r, 'PUT', { action: b.dataset.ra, note: box.querySelector('[data-note]').value }); reload(); } catch (er) { alert(er.message); }
-    });
-    app.querySelectorAll('[data-m] [data-ma]').forEach(b => b.onclick = async () => {
-      const box = b.closest('[data-m]');
-      try { await api('/messages/' + box.dataset.m, 'PUT', { action: b.dataset.ma, reply: box.querySelector('[data-reply]').value }); reload(); } catch (er) { alert(er.message); }
-    });
-    $('#bn').onsubmit = async e => { e.preventDefault(); const f = e.target; try { await api('/bans', 'POST', { username: f.u.value, hours: f.h.value ? +f.h.value : 0, reason: f.r.value }); reload(); } catch (er) { $('#bnm').textContent = er.message; } };
-    const setAdmin = async make => { const f = $('#ad'); try { await api('/admins', 'PUT', { username: f.u.value, make }); $('#adm').className = 'msg ok'; $('#adm').textContent = 'Listo.'; } catch (er) { $('#adm').className = 'msg'; $('#adm').textContent = er.message; } };
-    $('#ad')?.addEventListener('submit', e => { e.preventDefault(); setAdmin(true); });
-    $('#adx')?.addEventListener('click', () => setAdmin(false));
-    $('#np').onsubmit = async e => {
-      e.preventDefault(); const f = e.target, m = $('#npm'); m.className = 'msg'; m.textContent = '';
-      try { await api('/levels', 'POST', { name: f.nm.value, position: f.ps.value, creator: f.cr.value, gdId: f.gd.value, video: f.vd.value, plus: true, difficulty: f.df.value }); reload(); }
-      catch (er) { m.textContent = er.message; }
+    const main = levels.filter(l => !l.plus), plus = levels.filter(l => l.plus);
+    const opts = list => list.map(l => `<option value="${l.id}">#${l.position} ${esc(l.name)}</option>`).join('');
+    const empty = t => `<p class="empty">${t}</p>`;
+    const head = (title, n) => `<h2 class="ah">${title}${n === undefined ? '' : ` <span class="pill">${n}</span>`}</h2>`;
+    const fl = (label, input) => `<label class="fl"><span>${label}</span>${input}</label>`;
+    const user = u => `<a href="${prof(u)}">${esc(u)}</a>`;
+    const note = (ph, name = 'data-note', len = 300) => `<input ${name} aria-label="${ph}" placeholder="${ph}" maxlength="${len}">`;
+    const levelOpts = s => { // preselecciona el nivel de la lista a la que se envió el récord
+      const hit = l => norm(l.name) === norm(s.level_name), pick = (s.plus ? plus : main).find(hit) || levels.find(hit);
+      const o = l => `<option value="${l.id}"${pick && pick.id === l.id ? ' selected' : ''}>#${l.position} ${esc(l.name)}</option>`;
+      return `<option value="">(no añadir a ninguna lista)</option><optgroup label="Lista">${main.map(o).join('')}</optgroup><optgroup label="Lista +">${plus.map(o).join('')}</optgroup>`;
     };
-    $('#nc').onsubmit = async e => {
-      e.preventDefault(); const f = e.target, m = $('#ncm'); m.className = 'msg'; m.textContent = '';
-      try { await api('/communitylevels', 'POST', { name: f.nm.value, creator: f.cr.value, gdId: f.gd.value, difficulty: f.df.value, video: f.vd.value, by: f.by.value }); f.reset(); m.className = 'msg ok'; m.textContent = 'Nivel añadido a Community Levels.'; }
-      catch (er) { m.textContent = er.message; }
+    const recItem = s => `<article class="card it" data-s="${s.id}"><div class="it-h">${user(s.profiles?.username)} → <b>${esc(s.level_name)}</b> <span class="tag ${s.percent === 100 ? 'approved' : 'pending'}">${s.percent}%</span>${s.plus ? ' <span class="tag plus">Lista +</span>' : ''} <a href="${esc(s.video)}" target="_blank" rel="noopener nofollow">Ver vídeo</a></div>
+      ${s.notes ? `<p class="it-n">Nota del jugador: ${esc(s.notes)}</p>` : ''}${s.mod_note ? `<p class="it-n">Tu nota: ${esc(s.mod_note)}</p>` : ''}
+      <div class="it-f"><select data-lv aria-label="Nivel donde añadir el récord">${levelOpts(s)}</select>${note('Nota para el jugador (opcional)')}
+      <button class="sm" data-act="accepted">Aceptar</button><button class="sm ghost" data-act="rejected">Rechazar</button><button class="sm alt" data-act="note">Enviar nota</button></div></article>`;
+    const lvlItem = l => `<article class="card it" data-l="${l.id}"><div class="it-h"><b>${esc(l.name)}</b> por ${esc(l.creator)} · ID ${esc(l.gd_id)} <span class="tag approved">${esc(l.difficulty)}</span> enviado por ${user(l.profiles?.username)}${l.video ? ` <a href="${esc(l.video)}" target="_blank" rel="noopener nofollow">Ver vídeo</a>` : ''}</div>
+      ${l.mod_note ? `<p class="it-n">Tu nota: ${esc(l.mod_note)}</p>` : ''}
+      <div class="it-f">${note('Nota para el jugador (opcional)')}<button class="sm" data-act="accepted">Aceptar</button><button class="sm ghost" data-act="rejected">Rechazar</button><button class="sm alt" data-act="note">Enviar nota</button></div></article>`;
+    const repItem = r => `<article class="card it" data-r="${r.id}"><div class="it-h"><b>${user(r.reported_name)}</b> <span class="tag pending">${esc(r.reason)}</span> reportado por ${user(r.profiles?.username)} · ${fmt(r.created_at)}</div>
+      <p class="it-n" style="white-space:pre-wrap">${esc(r.details)}</p>${r.evidence ? `<a href="${esc(r.evidence)}" target="_blank" rel="noopener nofollow">Ver evidencia</a>` : ''}
+      <div class="it-f">${note('Nota para quien reportó (opcional)', 'data-note', 500)}<button class="sm" data-ra="resolved">Resolver</button><button class="sm alt" data-ra="dismissed">Descartar</button></div></article>`;
+    const msgItem = m => `<article class="card it" data-m="${m.id}"><div class="it-h"><b>${esc(m.subject)}</b> <span class="tag ${m.status === 'unread' ? 'pending' : ''}">${m.status === 'unread' ? 'Nuevo' : 'Leído'}</span> de ${user(m.profiles?.username)} · ${fmt(m.created_at)}</div>
+      <p class="it-n" style="white-space:pre-wrap">${esc(m.body)}</p>
+      <div class="it-f">${note('Respuesta (le llegará como notificación)', 'data-reply', 1000)}<button class="sm" data-ma="reply">Responder</button><button class="sm alt" data-ma="read">Marcar leído</button><button class="sm ghost" data-ma="close">Archivar</button></div></article>`;
+    const dif = list => `<select name="df">${list.map(d => `<option>${d}</option>`).join('')}</select>`;
+    const fLevel = `<form class="card af" id="nl" aria-label="Añadir un nivel a la Lista">${fl('Nombre', '<input name="nm" required maxlength="60">')}${fl('Posición (vacío = al final)', '<input name="ps" type="number" min="1">')}${fl('Creador', '<input name="cr" maxlength="60">')}${fl('ID en Geometry Dash', '<input name="gd" inputmode="numeric">')}${fl('Vídeo (YouTube)', '<input name="vd">')}<button>Añadir nivel</button></form>`;
+    const fLevelPlus = `<form class="card af" id="np" aria-label="Añadir un nivel a la Lista +">${fl('Nombre', '<input name="nm" required maxlength="60">')}${fl('Posición (vacío = al final)', '<input name="ps" type="number" min="1">')}${fl('Creador', '<input name="cr" maxlength="60">')}${fl('ID en Geometry Dash', '<input name="gd" inputmode="numeric">')}${fl('Dificultad', dif(PLUS_DIFFS))}${fl('Vídeo (YouTube)', '<input name="vd">')}<button>Añadir nivel</button></form>`;
+    const fPlayer = (id, list, label) => `<form class="card af" id="${id}" aria-label="${label}">${fl('Nivel', `<select name="lv" required>${opts(list) || '<option value="">(todavía no hay niveles)</option>'}</select>`)}${fl('Jugador', '<input name="us" required maxlength="30">')}${fl('Porcentaje', '<input name="pc" type="number" min="1" max="100" value="100" required>')}${fl('Vídeo (opcional)', '<input name="vd" placeholder="https://...">')}<button>Añadir jugador</button></form>`;
+    const fComm = `<form class="card af" id="nc" aria-label="Añadir un nivel de la comunidad">${fl('Nombre', '<input name="nm" required maxlength="60">')}${fl('Creador', '<input name="cr" required maxlength="60">')}${fl('ID en Geometry Dash', '<input name="gd" inputmode="numeric" required>')}${fl('Dificultad', dif(DIFFS))}${fl('Vídeo de YouTube (opcional)', '<input name="vd" placeholder="https://youtube.com/...">')}${fl('Enviado por (opcional)', '<input name="by" placeholder="Nombre de perfil">')}<button>Añadir nivel</button></form>`;
+    const fBan = `<form class="card af" id="bn" aria-label="Banear a un usuario">${fl('Usuario (nombre de perfil)', '<input name="us" required>')}${fl('Duración', '<select name="h"><option value="1">1 hora</option><option value="24">1 día</option><option value="168">7 días</option><option value="720">30 días</option><option value="">Permanente</option></select>')}${fl('Razón', '<input name="rs" required maxlength="300">')}<button>Banear</button></form>`;
+    const mrow = l => `<div class="mrow" data-q="${esc((l.name + ' ' + l.creator + ' ' + l.gdId).toLowerCase())}">
+      <a class="m-th" ${thumb(l)} href="#/level/${l.id}" aria-label="Abrir ${esc(l.name)}"><span class="lvl-pos">#${l.position}</span></a>
+      <div class="m-info"><a class="m-name" href="#/level/${l.id}">${esc(l.name)}</a><small>por ${esc(l.creator) || '—'} · ID ${esc(l.gdId) || '—'} · ${l.plus ? '🌙 ' + l.moons + ' · ' + esc(l.difficulty) : l.points + ' pts'}</small></div>
+      <div class="m-act"><button class="sm alt" data-edl="${l.id}" aria-label="Editar ${esc(l.name)}">Editar</button><button class="sm" data-mv="${l.id}" aria-label="Mover ${esc(l.name)}">Mover</button><button class="sm ghost" data-del="${l.id}" aria-label="Eliminar ${esc(l.name)}">Eliminar</button></div>
+      <details class="m-v"><summary>Victors y progreso (${l.victors.length})</summary><div class="chips">${l.victors.map(v => `<span class="chip"><a href="${prof(v.user)}">${esc(v.user)}</a> <span class="tag ${v.percent === 100 ? 'approved' : 'pending'}">${v.percent}%</span><button class="sm alt" data-edv="${v.id}" aria-label="Editar victor de ${esc(v.user)}">Editar</button><button class="sm ghost" data-rm="${v.id}" aria-label="Quitar a ${esc(v.user)}">Quitar</button></span>`).join('') || '<span class="empty">Sin jugadores todavía</span>'}</div></details></div>`;
+    const manage = (id, title, list) => `${head(title, list.length)}<input class="mfilter" type="search" data-mf="${id}" placeholder="Filtrar por nombre, creador o ID" aria-label="Filtrar ${title}"><div id="${id}">${list.map(mrow).join('') || empty('Todavía no hay niveles.')}</div>`;
+    const P = {
+      review: `${head('Récords pendientes', pend.length)}${pend.map(recItem).join('') || empty('No hay récords pendientes.')}${head('Niveles enviados pendientes', lpend.length)}${lpend.map(lvlItem).join('') || empty('No hay niveles pendientes.')}`,
+      support: `${head('Reportes pendientes', rpend.length)}${rpend.map(repItem).join('') || empty('No hay reportes pendientes.')}${head('Mensajes de usuarios', minbox.length)}${minbox.map(msgItem).join('') || empty('No hay mensajes pendientes.')}`,
+      bans: `${head('Baneos')}${fBan}${head('Baneos activos', bans.length)}<ul class="bans">${bans.map(b => `<li class="ban"><span><b>${esc(b.profiles?.username)}</b> · ${b.ends_at ? 'hasta ' + fmt(b.ends_at) : 'permanente'} · ${esc(b.reason)}</span><button class="sm alt" data-unban="${b.id}" aria-label="Quitar baneo a ${esc(b.profiles?.username)}">Quitar baneo</button></li>`).join('')}</ul>${bans.length ? '' : empty('No hay baneos activos.')}`,
+      list: `<div class="two"><section>${head('Añadir un nivel a la Lista')}${fLevel}</section><section>${head('Añadir jugador a un nivel')}${fPlayer('pl', main, 'Añadir jugador a un nivel de la Lista')}</section></div>${manage('m-list', 'Gestionar lista', main)}`,
+      plus: `<div class="two"><section>${head('Añadir un nivel a la Lista +')}${fLevelPlus}</section><section>${head('Añadir jugador a la Lista +')}${fPlayer('pp', plus, 'Añadir jugador a un nivel de la Lista +')}</section></div>${manage('m-plus', 'Gestionar Lista +', plus)}`,
+      community: `${head('Añadir un nivel de la comunidad')}${fComm}`
     };
-    $('#nl').onsubmit = async e => { e.preventDefault(); const f = e.target; await api('/levels', 'POST', Object.fromEntries(['name', 'position', 'creator', 'gdId', 'video'].map(k => [k, f[k].value]))); reload(); };
+    const tabs = [['review', 'Revisión', pend.length + lpend.length], ['support', 'Soporte', rpend.length + minbox.length], ['bans', 'Baneos'], ['list', 'Lista'], ['plus', 'Lista +'], ['community', 'Comunidad']];
+    if (me.owner) { tabs.push(['admins', 'Admins']); P.admins = `${head('Administradores')}<form class="card af" id="ad" aria-label="Dar o quitar rango de admin">${fl('Nombre de perfil', '<input name="us" required>')}<button>Dar rango admin</button><button type="button" class="alt" id="adx">Quitar rango admin</button></form>`; }
+    if (!tabs.some(t => t[0] === AT)) AT = 'review';
+    const flashNow = AFLASH; AFLASH = '';
+    app.innerHTML = `<div id="adm" class="adm"><h1>Panel de administración</h1><p class="sub">Revisa envíos, gestiona las listas y modera la comunidad.</p>
+      <div id="admsg" class="msg${flashNow ? ' ok' : ''}" role="status" aria-live="polite">${flashNow}</div>
+      <div class="atabs" role="tablist" aria-label="Secciones del panel">${tabs.map(([k, t, n]) => `<button type="button" class="at" role="tab" id="t-${k}" aria-controls="p-${k}" aria-selected="${AT === k}" tabindex="${AT === k ? 0 : -1}" data-at="${k}">${t}${n ? ` <span class="cnt" aria-label="${n} pendientes">${n}</span>` : ''}</button>`).join('')}</div>
+      ${tabs.map(([k]) => `<div role="tabpanel" id="p-${k}" aria-labelledby="t-${k}" tabindex="0"${AT === k ? '' : ' hidden'}>${P[k]}</div>`).join('')}</div>`;
+
+    const adm = $('#adm');
+    const flash = (t, ok) => { const el = $('#admsg'); el.className = 'msg' + (ok ? ' ok' : ''); el.textContent = t; };
+    const run = async (fn, ok) => { // ejecuta una acción, recarga el panel y avisa del resultado
+      try { await fn(); AFLASH = ok || 'Hecho.'; const y = scrollY; levels = await api('/levels'); await views.admin(); scrollTo(0, y); } catch (er) { flash(er.message); }
+    };
+    const showTab = (k, focus) => {
+      AT = k;
+      app.querySelectorAll('[data-at]').forEach(b => { const on = b.dataset.at === k; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; if (on && focus) b.focus(); });
+      app.querySelectorAll('[role=tabpanel]').forEach(p => { p.hidden = p.id !== 'p-' + k; });
+    };
+    const setAdmin = async make => {
+      const f = $('#ad');
+      try { await api('/admins', 'PUT', { username: f.elements.us.value, make }); flash('Rango actualizado.', true); } catch (er) { flash(er.message); }
+    };
+    adm.onclick = async e => {
+      const b = e.target.closest('button'); if (!b) return;
+      const box = b.closest('[data-s],[data-l],[data-r],[data-m]');
+      if (b.dataset.at) return showTab(b.dataset.at);
+      if (b.dataset.act && box) {
+        const rec = !!box.dataset.s, nt = box.querySelector('[data-note]').value;
+        if (b.dataset.act === 'note' && !nt.trim()) return flash('Escribe la nota primero.');
+        return run(() => api(`/${rec ? 'submissions' : 'lvsubs'}/${box.dataset.s || box.dataset.l}`, 'PUT', { action: b.dataset.act, note: nt, levelId: box.querySelector('[data-lv]')?.value }), { accepted: 'Envío aceptado.', rejected: 'Envío rechazado.', note: 'Nota enviada.' }[b.dataset.act]);
+      }
+      if (b.dataset.ra && box) return run(() => api('/reports/' + box.dataset.r, 'PUT', { action: b.dataset.ra, note: box.querySelector('[data-note]').value }), b.dataset.ra === 'resolved' ? 'Reporte resuelto.' : 'Reporte descartado.');
+      if (b.dataset.ma && box) {
+        const reply = box.querySelector('[data-reply]').value;
+        if (b.dataset.ma === 'reply' && !reply.trim()) return flash('Escribe la respuesta primero.');
+        return run(() => api('/messages/' + box.dataset.m, 'PUT', { action: b.dataset.ma, reply }), { reply: 'Respuesta enviada.', read: 'Marcado como leído.', close: 'Mensaje archivado.' }[b.dataset.ma]);
+      }
+      if (b.dataset.unban) return run(() => api('/bans/' + b.dataset.unban, 'PUT'), 'Baneo quitado.');
+      if (b.dataset.rm) { if (await confirmBox('¿Quitar a este jugador del nivel?', 'Quitar')) run(() => api('/records/' + b.dataset.rm, 'DELETE'), 'Jugador quitado.'); return; }
+      if (b.dataset.del) { if (await confirmBox('¿Eliminar este nivel? También se borrarán sus victors.', 'Eliminar')) run(() => api('/levels/' + b.dataset.del, 'DELETE'), 'Nivel eliminado.'); return; }
+      if (b.dataset.mv) { const p = prompt('Nueva posición:'); if (p) run(() => api(`/levels/${b.dataset.mv}/move`, 'PUT', { position: +p }), 'Nivel movido.'); return; }
+      if (b.id === 'adx') return setAdmin(false);
+    };
+    adm.onsubmit = e => {
+      e.preventDefault(); const f = e.target, g = n => f.elements[n]?.value ?? '';
+      if (f.id === 'bn') return run(() => api('/bans', 'POST', { username: g('us'), hours: g('h') ? +g('h') : 0, reason: g('rs') }), 'Usuario baneado.');
+      if (f.id === 'ad') return setAdmin(true);
+      if (f.id === 'pl' || f.id === 'pp') return run(() => api(`/levels/${g('lv')}/victors`, 'POST', { user: g('us'), percent: +g('pc'), video: g('vd') }), 'Jugador añadido.');
+      if (f.id === 'nl') return run(() => api('/levels', 'POST', { name: g('nm'), position: g('ps'), creator: g('cr'), gdId: g('gd'), video: g('vd') }), 'Nivel añadido a la Lista.');
+      if (f.id === 'np') return run(() => api('/levels', 'POST', { name: g('nm'), position: g('ps'), creator: g('cr'), gdId: g('gd'), video: g('vd'), plus: true, difficulty: g('df') }), 'Nivel añadido a la Lista +.');
+      if (f.id === 'nc') return run(() => api('/communitylevels', 'POST', { name: g('nm'), creator: g('cr'), gdId: g('gd'), difficulty: g('df'), video: g('vd'), by: g('by') }), 'Nivel añadido a Community Levels.');
+    };
+    adm.oninput = e => {
+      const q = e.target.closest('[data-mf]'); if (!q) return;
+      const v = norm(q.value);
+      $('#' + q.dataset.mf).querySelectorAll('.mrow').forEach(r => { r.hidden = !!v && !r.dataset.q.includes(v); });
+    };
+    adm.onkeydown = e => { // navegación por teclado entre pestañas
+      const b = e.target.closest('[data-at]'); if (!b) return;
+      const ks = Array.from(app.querySelectorAll('[data-at]')), i = ks.indexOf(b);
+      const nx = e.key === 'ArrowRight' ? ks[(i + 1) % ks.length] : e.key === 'ArrowLeft' ? ks[(i - 1 + ks.length) % ks.length] : e.key === 'Home' ? ks[0] : e.key === 'End' ? ks[ks.length - 1] : null;
+      if (nx) { e.preventDefault(); showTab(nx.dataset.at, true); }
+    };
   }
 };
 
