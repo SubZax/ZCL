@@ -196,10 +196,19 @@ const H = {
     if (video && !/^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//.test(video)) throw new Error('El vídeo debe ser un enlace de YouTube.');
     await rest('level_submissions', { method: 'POST', headers: min, body: { user_id: me.id, name, creator, gd_id: gd, video, difficulty: b.difficulty } }); return { ok: true };
   },
-  'GET lvsubs': x => x.id === 'accepted' ? rest('level_submissions?select=*,profiles!user_id(username)&status=eq.accepted&order=approved_at.desc&limit=200')
+  'GET lvsubs': x => x.id === 'accepted' ? rest('level_submissions?select=*,profiles!user_id(username)&status=eq.accepted&order=pinned_at.desc.nullslast,approved_at.desc&limit=200')
+      .catch(() => rest('level_submissions?select=*,profiles!user_id(username)&status=eq.accepted&order=approved_at.desc&limit=200')) // por si aún no se ejecutó la migración 9
     : !me ? [] : x.id === 'pending' ? rest('level_submissions?select=*,profiles!user_id(username)&status=eq.pending&order=created_at.asc')
     : rest(`level_submissions?select=*&user_id=eq.${me.id}&order=created_at.desc&limit=20`),
   'PUT lvsubs': review('level_submissions', false),
+  'PUT lvsubs/pin': A(x => rest(`level_submissions?id=eq.${+x.id}`, { method: 'PATCH', headers: min, body: { pinned_at: x.body.on ? new Date().toISOString() : null } })), // fijar / desfijar
+  'GET favs': async () => me ? (await rest(`level_favorites?select=level_id&user_id=eq.${me.id}`)).map(f => f.level_id) : [],
+  'POST favs': async x => {
+    need();
+    if (x.body.on) await rest('level_favorites?on_conflict=level_id,user_id', { method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' }, body: { level_id: +x.id, user_id: me.id } });
+    else await rest(`level_favorites?level_id=eq.${+x.id}&user_id=eq.${me.id}`, { method: 'DELETE' });
+    return { ok: true };
+  },
   'DELETE lvsubs': A(x => rest(`level_submissions?id=eq.${x.id}`, { method: 'DELETE' })),
   // --- Notificaciones y baneos ---
   'GET notifications': () => me ? rest('notifications?select=*&order=created_at.desc&limit=30') : [],
@@ -461,7 +470,7 @@ function nav() {
     + (me ? `<a href="#/account" class="nav-user${h === '#/account' ? ' on' : ''}"><svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z"/></svg>${esc(me.username)}</a>` : `<a href="#/login">Iniciar sesión</a>`);
 }
 
-let AT = 'review', AFLASH = ''; // pestaña activa y mensaje del panel de admin
+let AT = 'review', AFLASH = '', CT = 'all'; // CT: pestaña de Community Levels (Todos / Likes / Favoritos) // pestaña activa y mensaje del panel de admin
 const views = {
   async list() {
     app.innerHTML = `<h1>Community Demonlist</h1><p class="sub">Niveles completados por miembros del servidor</p>
@@ -572,33 +581,48 @@ const views = {
     draw();
   },
   async community() {
-    const [L, V] = await Promise.all([api('/lvsubs/accepted'), api('/votes')]);
+    const [L, V, F] = await Promise.all([api('/lvsubs/accepted'), api('/votes'), api('/favs').catch(() => [])]), fav = new Set(F), admin = me?.role === 'admin';
     CL = {}; L.forEach(l => { CL[l.id] = l; });
+    const tabs = [['all', 'Todos'], ['likes', '👍 Likes'], ['favs', '⭐ Favoritos']];
     app.innerHTML = `<h1>Community Levels</h1><p class="sub">Niveles enviados por jugadores y aprobados por los admins</p>
-      <div class="toolbar"><input id="q" placeholder="Buscar nivel, creador o ID" aria-label="Buscar" autocomplete="off"><select id="df" aria-label="Filtrar por dificultad" style="width:auto"><option value="">Todas las dificultades</option>${DIFFS.map(d => `<option>${d}</option>`).join('')}</select></div><div id="rows"></div>`;
+      <div class="toolbar ctool"><input id="q" placeholder="Buscar nivel, creador o ID" aria-label="Buscar" autocomplete="off"><select id="df" aria-label="Filtrar por dificultad" style="width:auto"><option value="">Todas las dificultades</option>${DIFFS.map(d => `<option>${d}</option>`).join('')}</select>
+      <div class="ctabs" role="group" aria-label="Mostrar">${tabs.map(([k, t]) => `<button type="button" class="vote" data-ct="${k}" aria-pressed="${CT === k}">${t}</button>`).join('')}</div></div><div id="rows" aria-live="polite"></div>`;
     const card = l => {
-      const c = V.counts[l.id] || { l: 0, d: 0 }, mine = V.mine[l.id];
-      return `<div class="row crow"><a class="thumb" ${thumb(l)} ${l.video ? `href="${esc(l.video)}" target="_blank" rel="noopener nofollow"` : ''}>${ytId(l.video) ? '' : 'Sin vídeo'}</a>
-        <div><h3>${esc(l.name)}</h3><small>por ${esc(l.creator)} · ID ${esc(l.gd_id)} · enviado por <a href="${prof(l.profiles?.username)}">${esc(l.profiles?.username)}</a></small></div>
-        <div class="pts"><button class="vote${mine === 1 ? ' on' : ''}" data-vote="${l.id}" data-v="1" aria-label="Me gusta">👍 ${c.l}</button><button class="vote${mine === -1 ? ' on' : ''}" data-vote="${l.id}" data-v="-1" aria-label="No me gusta">👎 ${c.d}</button>
-        <span class="tag approved">${esc(l.difficulty)}</span>${me?.role === 'admin' ? `<button class="sm alt" data-edc="${l.id}">Editar</button><button class="sm ghost" data-rmc="${l.id}">Quitar</button>` : ''}</div></div>`;
+      const c = V.counts[l.id] || { l: 0, d: 0 }, mine = V.mine[l.id], f = fav.has(l.id), pin = !!l.pinned_at;
+      return `<div class="row crow${pin ? ' pinned' : ''}"><a class="thumb" ${thumb(l)} ${l.video ? `href="${esc(l.video)}" target="_blank" rel="noopener nofollow"` : ''}>${ytId(l.video) ? '' : 'Sin vídeo'}</a>
+        <div>${pin ? '<span class="pinbadge">📌 Fijado</span>' : ''}<h3>${esc(l.name)}</h3><small>por ${esc(l.creator)} · ID ${esc(l.gd_id)} · enviado por <a href="${prof(l.profiles?.username)}">${esc(l.profiles?.username)}</a></small></div>
+        <div class="pts"><button class="vote${mine === 1 ? ' on' : ''}" data-vote="${l.id}" data-v="1" aria-label="Me gusta" aria-pressed="${mine === 1}">👍 ${c.l}</button><button class="vote${mine === -1 ? ' on' : ''}" data-vote="${l.id}" data-v="-1" aria-label="No me gusta" aria-pressed="${mine === -1}">👎 ${c.d}</button>
+        <button class="vote fav${f ? ' on' : ''}" data-fav="${l.id}" aria-pressed="${f}" title="${f ? 'Quitar de favoritos' : 'Añadir a favoritos'}">${f ? '★ En favoritos' : '+ Favoritos'}</button>
+        <span class="tag approved">${esc(l.difficulty)}</span>${admin ? `<button class="sm alt" data-pin="${l.id}" data-on="${pin ? 0 : 1}">${pin ? 'Desfijar' : '📌 Fijar'}</button><button class="sm alt" data-edc="${l.id}">Editar</button><button class="sm ghost" data-rmc="${l.id}">Quitar</button>` : ''}</div></div>`;
     };
     const draw = () => {
       const q = norm($('#q').value), d = $('#df').value;
-      const R = L.filter(l => (!d || l.difficulty === d) && (!q || [l.name, l.creator, l.gd_id, l.profiles?.username].some(x => norm(x).includes(q))));
-      $('#rows').innerHTML = R.map(card).join('') || '<div class="card">No se encontró ningún nivel.</div>';
+      app.querySelectorAll('[data-ct]').forEach(b => { const on = b.dataset.ct === CT; b.setAttribute('aria-pressed', String(on)); b.classList.toggle('on', on); });
+      if (CT !== 'all' && !me) return $('#rows').innerHTML = `<div class="card">Inicia sesión para ver tus ${CT === 'likes' ? 'likes' : 'favoritos'}. <a href="#/login">Iniciar sesión</a></div>`;
+      const R = L.filter(l => (CT !== 'likes' || V.mine[l.id] === 1) && (CT !== 'favs' || fav.has(l.id)) && (!d || l.difficulty === d) && (!q || [l.name, l.creator, l.gd_id, l.profiles?.username].some(x => norm(x).includes(q))));
+      const none = q || d ? 'No se encontró ningún nivel.' : CT === 'likes' ? 'Todavía no le has dado like a ningún nivel.' : CT === 'favs' ? 'Todavía no tienes niveles en favoritos. Pulsa «+ Favoritos» en un nivel para guardarlo.' : 'No se encontró ningún nivel.';
+      $('#rows').innerHTML = R.map(card).join('') || `<div class="card">${none}</div>`;
     };
     $('#q').oninput = draw; $('#df').onchange = draw;
+    app.querySelector('.ctabs').onclick = e => { const b = e.target.closest('[data-ct]'); if (b) { CT = b.dataset.ct; draw(); } };
     $('#rows').onclick = async e => {
-      const vb = e.target.closest('[data-vote]'), rm = e.target.closest('[data-rmc]');
+      const vb = e.target.closest('[data-vote]'), fb = e.target.closest('[data-fav]'), pb = e.target.closest('[data-pin]'), rm = e.target.closest('[data-rmc]');
+      if ((vb || fb) && !me) { location.hash = '#/login'; return; }
       if (vb) {
-        if (!me) { location.hash = '#/login'; return; }
         const id = vb.dataset.vote, v = +vb.dataset.v, cur = V.mine[id] || 0, next = cur === v ? 0 : v;
         try { await api('/votes/' + id, 'POST', { vote: next }); } catch (er) { alert(er.message); return; }
         const c = V.counts[id] || (V.counts[id] = { l: 0, d: 0 });
         if (cur === 1) c.l--; if (cur === -1) c.d--; if (next === 1) c.l++; if (next === -1) c.d++;
         if (next) V.mine[id] = next; else delete V.mine[id];
         draw();
+      } else if (fb) {
+        const id = +fb.dataset.fav, on = !fav.has(id); fb.disabled = true;
+        try { await api('/favs/' + id, 'POST', { on }); } catch (er) { alert(er.message); fb.disabled = false; return; }
+        if (on) fav.add(id); else fav.delete(id);
+        draw();
+      } else if (pb) {
+        pb.disabled = true;
+        try { await api(`/lvsubs/${pb.dataset.pin}/pin`, 'PUT', { on: pb.dataset.on === '1' }); views.community(); } catch (er) { alert(er.message); pb.disabled = false; }
       } else if (rm && await confirmBox('¿Quitar este nivel de Community Levels?', 'Quitar')) { await api('/lvsubs/' + rm.dataset.rmc, 'DELETE'); views.community(); }
     };
     draw();
