@@ -193,6 +193,26 @@ const hist = (table, q, order) => rest(`${table}?select=*,profiles!${table === '
 
 const H = {
   'GET me': () => me,
+  // --- Mensajes privados ---
+  'GET dms': async x => x.id === 'unread' ? H['GET dmsunread']() : !me ? [] : (await rest(`dms?select=*,sender:profiles!sender_id(username,avatar_url),recipient:profiles!recipient_id(username,avatar_url)&or=(${me.role === 'admin'
+    ? `sender_id.eq.${me.id},recipient_id.eq.${me.id},to_admins.is.true,from_admins.is.true` : `sender_id.eq.${me.id},recipient_id.eq.${me.id}`})&order=created_at.desc&limit=800`)).reverse(),
+  'GET dmsunread': async () => { // mensajes sin leer: los míos y, si soy admin, los de la bandeja de admins
+    if (!me) return { mine: 0, team: 0, total: 0 };
+    const [a, b] = await Promise.all([rest(`dms?select=id&recipient_id=eq.${me.id}&read_at=is.null&limit=100`),
+      me.role === 'admin' ? rest(`dms?select=id&to_admins=is.true&sender_id=neq.${me.id}&read_at=is.null&limit=100`) : []]);
+    return { mine: a.length, team: b.length, total: a.length + b.length };
+  },
+  'POST dms': async x => {
+    need(); const body = String(x.body.body || '').trim().slice(0, 1000), b = x.body;
+    if (!body) throw new Error('Escribe un mensaje.');
+    const row = b.to === 'admins' ? { sender_id: me.id, to_admins: true, body }
+      : { sender_id: me.id, recipient_id: b.uid, body, ...(b.team && me.role === 'admin' ? { from_admins: true } : {}) };
+    if (row.recipient_id === me.id) throw new Error('No puedes enviarte mensajes a ti mismo.');
+    const [d] = await rest('dms', { method: 'POST', headers: rep, body: row }); return d;
+  },
+  'PUT dms': x => x.body.ids?.length ? rest(`dms?id=in.(${x.body.ids.map(Number).join(',')})&read_at=is.null`, { method: 'PATCH', headers: min, body: { read_at: new Date().toISOString() } }) : null,
+  'DELETE dms': async x => { need(); const d = await rest(`dms?id=eq.${+x.id}&sender_id=eq.${me.id}`, { method: 'DELETE', headers: rep }); if (!d?.length) throw new Error('No se pudo eliminar el mensaje.'); return { ok: true }; },
+  'GET users': async x => { const [u] = await rest(`profiles?select=id,username,avatar_url&username_lc=eq.${enc(x.key)}`); if (!u) throw new Error('No existe ningún usuario con ese nombre.'); return u; },
   'GET levels': async () => { // todos los niveles; cada lista (normal y +) tiene su propia numeración
     const db = await loadDB(), idx = { false: 0, true: 0 };
     return db.levels.map(l => {
@@ -553,15 +573,15 @@ const profileForm = p => `<h2>Editar perfil</h2><form class="card" id="pf"><labe
 
 function nav() {
   const h = location.hash || '#/';
-  const l = [['#/', 'Lista'], ['#/community', 'Community levels'], ['#/leaderboard', 'Jugadores'], ['#/submit', 'Envíos'], ['#/support', 'Soporte'], ['#/rules', 'Reglas']];
+  const l = [['#/', 'Lista'], ['#/community', 'Community levels'], ['#/leaderboard', 'Jugadores'], ['#/submit', 'Envíos'], ['#/messages', 'Mensajes'], ['#/rules', 'Reglas']];
   if (me?.role === 'admin') l.push(['#/admin', 'Admin']);
-  const cur = u => h === u || (u === '#/' && /^#\/(plus|level\/)/.test(h)) || (u === '#/leaderboard' && /^#\/(moons|player\/)/.test(h));
-  $('#nav').innerHTML = l.map(([u, t]) => `<a href="${u}" class="${cur(u) ? 'on' : ''}"${cur(u) ? ' aria-current="page"' : ''}>${t}</a>`).join('')
+  const cur = u => h === u || (u === '#/' && /^#\/(plus|level\/)/.test(h)) || (u === '#/leaderboard' && /^#\/(moons|player\/)/.test(h)) || (u === '#/messages' && /^#\/(messages|support)/.test(h));
+  $('#nav').innerHTML = l.map(([u, t]) => `<a href="${u}" class="${cur(u) ? 'on' : ''}"${cur(u) ? ' aria-current="page"' : ''}>${t}${u === '#/messages' && UNREAD.total ? ` <span class="cnt" aria-label="${UNREAD.total} sin leer">${UNREAD.total}</span>` : ''}</a>`).join('')
     + `<a href="${DISCORD}" target="_blank" rel="noopener">Discord</a>`
     + (me ? `<a href="#/account" class="nav-user${h === '#/account' ? ' on' : ''}"${h === '#/account' ? ' aria-current="page"' : ''}><svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z"/></svg>${esc(me.username)}</a>` : `<a href="#/login">Iniciar sesión</a>`);
 }
 
-let AT = 'review', AFLASH = '', AUNDO = null, CT = 'all', SUBT = 'rec', SUPT = 'rep'; // CT: pestaña de Community Levels (Todos / Likes / Favoritos) // pestaña activa y mensaje del panel de admin
+let AT = 'review', AFLASH = '', AUNDO = null, CT = 'all', SUBT = 'rec', SUPT = 'rep', MSUB = 'chat', SUPPRE = '', MPOLL = 0, UNREAD = { mine: 0, team: 0, total: 0 }; // CT: pestaña de Community Levels (Todos / Likes / Favoritos) // pestaña activa y mensaje del panel de admin
 async function listPage(plus) {
   const all = levels.filter(l => !!l.plus === plus);
   app.innerHTML = `<h1>${plus ? 'Lista +' : 'Community Demonlist'}</h1><p class="sub">${plus ? 'Easy, Medium y Hard Demons completados por la comunidad. Cada uno da lunas 🌙.' : 'Niveles completados por miembros del servidor'}</p>
@@ -618,7 +638,7 @@ const views = {
   async player(name) {
     let p;
     try { p = await api('/players/' + enc(name)); } catch { return app.innerHTML = '<h1>Jugador no encontrado</h1><a href="#/leaderboard">Ver jugadores</a>'; }
-    app.innerHTML = `<a class="back" href="#/leaderboard">← Jugadores</a>` + profileHTML(p) + (me && norm(me.username) !== norm(p.name) ? `<p style="margin:14px 0 0">${p.pid ? `<button id="fw" class="${p.iFollow ? 'alt' : ''}" style="margin:0 8px 0 0">${p.iFollow ? 'Siguiendo ✓' : 'Seguir'}</button>` : ''}<a class="btn alt" href="#/support/${enc(p.name)}">⚑ Reportar a este usuario</a></p>` : '') + (me?.role !== 'admin' ? '' : `<h2>Administrar jugador</h2><form class="card" id="ap"><div class="grid">
+    app.innerHTML = `<a class="back" href="#/leaderboard">← Jugadores</a>` + profileHTML(p) + (me && norm(me.username) !== norm(p.name) ? `<p class="pacts">${p.pid ? `<button id="fw" class="${p.iFollow ? 'alt' : ''}" style="margin:0 8px 0 0">${p.iFollow ? 'Siguiendo ✓' : 'Seguir'}</button>` : ''}${p.pid ? `<a class="btn alt" href="#/messages/${enc('@' + p.name)}" style="margin:0 8px 0 0">✉ Enviar mensaje</a>` : ''}<a class="btn alt" href="#/support/${enc(p.name)}">⚑ Reportar a este usuario</a></p>` : '') + (me?.role !== 'admin' ? '' : `<h2>Administrar jugador</h2><form class="card" id="ap"><div class="grid">
       <div><label>Puntos extra (pueden ser negativos)</label><input name="bonus" type="number" step="0.01" value="${p.bonus}"></div>
       <div><label>Título o rango</label><input name="title" maxlength="30" value="${esc(p.title)}" placeholder="Ej: Moderador, Leyenda"></div></div><button>Guardar</button><div class="msg" id="am"></div></form>`);
     $('#fw')?.addEventListener('click', async () => { try { await api('/follow/' + p.pid, 'POST', { on: !p.iFollow }); views.player(p.name); } catch (er) { alert(er.message); } });
@@ -719,9 +739,11 @@ const views = {
     };
     draw();
   },
-  async support(prefill) {
+  async support(prefill, root) { // root: dentro de la conversación "Administradores" de Mensajes
+    const R = root || app, embedded = !!root;
     if (!me) return app.innerHTML = '<h1>Soporte</h1><p class="sub">Inicia sesión para reportar usuarios o contactar con los admins.</p><a class="btn" href="#/login">Iniciar sesión</a>';
     if (prefill) SUPT = 'rep';
+    if (!prefill && SUPPRE) { prefill = SUPPRE; SUPPRE = ''; }
     let mr = [], mm = [];
     const load = async () => { [mr, mm] = await Promise.all([api('/reports/mine'), api('/messages/mine')]); };
     const tkTag = { pending: ['Pendiente', 'pending'], resolved: ['Resuelto', 'approved'], dismissed: ['Descartado', 'rejected'], unread: ['Enviado', 'pending'], read: ['Leído', 'pending'], closed: ['Cerrado', 'approved'] };
@@ -744,17 +766,17 @@ const views = {
           <p class="hint" style="margin:10px 0 0">Puedes retirar un reporte mientras siga pendiente, y un mensaje mientras no esté respondido ni archivado.</p>` : '<p class="empty">Todavía no has enviado reportes ni mensajes.</p>'}</div>`
       };
       const tabs = [['rep', 'Reportar usuario'], ['msg', 'Contactar admins'], ['mine', `Mis tickets${open ? ` <span class="cnt" aria-label="${open} abiertos">${open}</span>` : ''}`]];
-      app.innerHTML = `<h1>Soporte</h1><p class="sub">Reporta a un usuario o escribe a los administradores.</p>
-        <div class="tabs" role="group" aria-label="Soporte">${tabs.map(([k, t]) => `<button type="button" class="alt${SUPT === k ? ' on' : ''}" aria-pressed="${SUPT === k}" data-t="${k}">${t}</button>`).join('')}</div>${forms[SUPT]}<div class="msg" id="m" role="status" aria-live="polite"></div>`;
-      app.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { SUPT = b.dataset.t; draw(); });
-      if (SUPT !== 'mine') $('#f').onsubmit = async e => {
-        e.preventDefault(); const f = e.target, btn = f.querySelector('button'), m = $('#m'), kind = SUPT === 'rep' ? 'reports' : 'messages'; btn.disabled = true; m.className = 'msg'; m.textContent = '';
+      R.innerHTML = `${embedded ? '' : `<h1>Soporte</h1><p class="sub">Reporta a un usuario o escribe a los administradores.</p>
+        <div class="tabs" role="group" aria-label="Soporte">${tabs.map(([k, t]) => `<button type="button" class="alt${SUPT === k ? ' on' : ''}" aria-pressed="${SUPT === k}" data-t="${k}">${t}</button>`).join('')}</div>`}${forms[SUPT]}<div class="msg" id="m" role="status" aria-live="polite"></div>`;
+      R.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { SUPT = b.dataset.t; draw(); });
+      if (SUPT !== 'mine') R.querySelector('#f').onsubmit = async e => {
+        e.preventDefault(); const f = e.target, btn = f.querySelector('button'), m = R.querySelector('#m'), kind = SUPT === 'rep' ? 'reports' : 'messages'; btn.disabled = true; m.className = 'msg'; m.textContent = '';
         try {
           const r = kind === 'reports' ? await api('/reports', 'POST', { name: f.nm.value, reason: f.rs.value, details: f.dt.value, evidence: f.ev.value })
             : await api('/messages', 'POST', { subject: f.sb.value, body: f.bd.value });
           await load(); f.reset(); m.className = 'msg ok';
           m.innerHTML = (kind === 'reports' ? 'Reporte enviado. Los admins lo revisarán y te avisaremos.' : 'Mensaje enviado. Los admins lo leerán y, si hace falta, te responderán.') + (r?.id ? ` <button type="button" class="sm alt" id="undo">Deshacer</button>` : '');
-          $('#undo')?.addEventListener('click', async () => {
+          R.querySelector('#undo')?.addEventListener('click', async () => {
             try { await api(`/${kind}/${r.id}`, 'DELETE'); await load(); m.textContent = kind === 'reports' ? 'Reporte retirado.' : 'Mensaje retirado.'; } catch (er) { m.className = 'msg'; m.textContent = er.message; }
           });
         } catch (er) { m.textContent = er.message; }
@@ -763,35 +785,150 @@ const views = {
     };
     await load(); draw();
   },
+  async supportGo(prefill) { // la antigua página de Soporte ahora vive en Mensajes → Administradores
+    if (!me) return views.support(prefill);
+    if (prefill) { SUPPRE = prefill; SUPT = 'rep'; }
+    MSUB = SUPT; location.replace('#/messages/admins');
+  },
+  async messages(key) {
+    if (!me) return app.innerHTML = '<h1>Mensajes</h1><p class="sub">Inicia sesión para enviar mensajes a otros usuarios y a los administradores.</p><a class="btn" href="#/login">Iniciar sesión</a>';
+    const admin = me.role === 'admin';
+    let list = await api('/dms');
+    const build = () => {
+      const T = { admins: { key: 'admins', admins: true, title: 'Administradores', items: [], unread: 0, last: Infinity } };
+      for (const d of list) {
+        let k, o, team = false;
+        if (d.to_admins || d.from_admins) {
+          const uid = d.to_admins ? d.sender_id : d.recipient_id;
+          if (uid === me.id || !admin) k = 'admins';
+          else { o = { id: uid, ...(d.to_admins ? d.sender : d.recipient) }; k = 'team:' + (o.username || '?'); team = true; }
+        } else {
+          const mine = d.sender_id === me.id; o = { id: mine ? d.recipient_id : d.sender_id, ...(mine ? d.recipient : d.sender) }; k = '@' + (o.username || '?');
+        }
+        const t = T[k] ||= { key: k, team, other: o, title: o?.username || 'Usuario', items: [], unread: 0, last: 0 };
+        t.items.push(d); if (k !== 'admins') t.last = Math.max(t.last, +new Date(d.created_at));
+        if (!d.read_at && d.sender_id !== me.id && (d.recipient_id === me.id || (team && d.to_admins))) t.unread++;
+      }
+      return T;
+    };
+    let T = build(), th = key ? T[key] : null;
+    if (key && !th) { // conversación nueva con alguien a quien aún no escribiste
+      const nm = key.replace(/^@|^team:/, ''), team = key.startsWith('team:');
+      try {
+        if (!/^(@|team:)/.test(key) || (team && !admin)) throw new Error('Conversación no encontrada.');
+        const u = await api('/users/' + enc(nm));
+        if (u.id === me.id) throw new Error('No puedes enviarte mensajes a ti mismo.');
+        th = T[key] = { key, team, other: u, title: u.username, items: [], unread: 0, last: Date.now() };
+      } catch (er) { app.innerHTML = `<h1>Mensajes</h1><p class="msg">${esc(er.message)}</p><a class="back" href="#/messages">← Volver a Mensajes</a>`; return; }
+    }
+    const right = (t, d) => t.team ? d.from_admins : (d.sender_id === me.id && !d.from_admins); // mis mensajes van a la derecha
+    const preview = t => { const d = t.items.at(-1); if (!d) return t.admins ? 'Notas, respuestas, tickets y reportes' : 'Escribe el primer mensaje'; return (right(t, d) ? 'Tú: ' : '') + d.body.replace(/\s+/g, ' ').slice(0, 60); };
+    const conv = t => `<a class="conv${th && t.key === th.key ? ' on' : ''}${t.unread ? ' unread' : ''}" href="#/messages/${enc(t.key)}"${th && t.key === th.key ? ' aria-current="true"' : ''}>
+      ${t.admins ? '<span class="av adm-av" aria-hidden="true">🛡️</span>' : avatar({ name: t.title, avatar: t.other?.avatar_url })}<span class="c-main"><b>${esc(t.title)}</b><small>${esc(preview(t))}</small></span>
+      ${t.unread ? `<span class="cnt" aria-label="${t.unread} sin leer">${t.unread}</span>` : ''}</a>`;
+    const convList = () => {
+      const all = Object.values(T), mineT = all.filter(t => !t.team).sort((a, b) => b.last - a.last), teamT = all.filter(t => t.team).sort((a, b) => b.unread - a.unread || b.last - a.last);
+      return `${mineT.map(conv).join('')}${admin ? `<p class="c-sec">🛡️ Bandeja de admins</p>${teamT.map(conv).join('') || '<p class="empty" style="padding:0 12px">Nadie ha escrito a los admins todavía.</p>'}` : ''}`;
+    };
+    const bub = (t, d) => {
+      const r = right(t, d), who = d.from_admins ? `🛡️ Administradores${d.sender?.username ? ' · ' + esc(d.sender.username) : ''}` : r ? 'Tú' : esc(d.sender?.username || t.title);
+      return `<div class="bub${r ? ' me' : ''}${d.from_admins ? ' team' : ''}"><div class="b-meta">${who} · <time>${fmt(d.created_at)}</time>${d.sender_id === me.id ? ` <button type="button" class="b-del" data-deldm="${d.id}" aria-label="Eliminar este mensaje" title="Eliminar">✕</button>` : ''}</div>
+        ${d.ref ? `<div class="b-ref">${esc(d.ref)}</div>` : ''}<p>${esc(d.body)}</p></div>`;
+    };
+    const msgsHTML = t => t.items.length ? t.items.map(d => bub(t, d)).join('') : `<p class="empty m-empty">${t.admins ? 'Aquí te llegarán las notas de los admins sobre tus envíos y las respuestas a tus tickets. También puedes escribirles directamente.' : 'Todavía no hay mensajes. ¡Saluda!'}</p>`;
+    const subTabs = [['chat', 'Chat'], ['rep', 'Reportar usuario'], ['msg', 'Abrir ticket'], ['mine', 'Mis tickets']];
+    if (!th || !th.admins) MSUB = 'chat';
+    app.innerHTML = `<h1>Mensajes</h1><p class="sub">Habla con otros usuarios y con los administradores.</p>
+      <div class="msgs${th ? ' has-thread' : ''}">
+        <aside class="mlist card" aria-label="Conversaciones"><form class="newdm" id="nd"><label for="ndu" class="sr">Escribir a un usuario</label><input id="ndu" placeholder="✎ Escribir a un usuario…" autocomplete="off" maxlength="30"><button class="sm" aria-label="Abrir conversación">Ir</button></form>
+          <div class="msg" id="ndm" role="status"></div><nav id="convs" aria-label="Lista de conversaciones">${convList()}</nav></aside>
+        <section class="mthread card" aria-label="Conversación">${th ? `
+          <div class="mt-head"><a class="back mt-back" href="#/messages">← Conversaciones</a>
+            <div class="mt-title">${th.admins ? '<span class="av adm-av" aria-hidden="true">🛡️</span>' : `<a href="${prof(th.title)}">${avatar({ name: th.title, avatar: th.other?.avatar_url })}</a>`}
+              <div><h2>${th.admins ? 'Administradores' : `<a href="${prof(th.title)}">${esc(th.title)}</a>`}</h2><small>${th.admins ? 'Notas, respuestas, tickets y reportes' : th.team ? 'Bandeja de admins · respondes en nombre de los Administradores' : 'Mensajes privados'}</small></div></div>
+            ${!th.admins && !th.team ? `<a class="btn alt sm" href="#/support/${enc(th.title)}">⚑ Reportar</a>` : ''}</div>
+          ${th.admins ? `<div class="tabs mt-tabs" role="group" aria-label="Opciones">${subTabs.map(([k, t]) => `<button type="button" class="alt${MSUB === k ? ' on' : ''}" aria-pressed="${MSUB === k}" data-ms="${k}">${t}</button>`).join('')}</div>` : ''}
+          ${MSUB === 'chat' ? `<div class="mmsgs" id="mmsgs" aria-live="polite">${msgsHTML(th)}</div>
+          <form class="composer" id="mc"><label for="mtext" class="sr">Mensaje</label><textarea id="mtext" rows="1" maxlength="1000" placeholder="${th.team ? 'Responder como Administradores…' : 'Escribe un mensaje…'}" required></textarea><button aria-label="Enviar mensaje">Enviar</button></form>
+          <div class="msg" id="mcm" role="status"></div>` : '<div id="msup"></div>'}` : '<p class="empty m-pick">Elige una conversación o escribe a un usuario.</p>'}</section>
+      </div>`;
+
+    // Abrir conversación con un usuario por su nombre
+    $('#nd').onsubmit = async e => {
+      e.preventDefault(); const v = $('#ndu').value.trim(); if (!v) return;
+      try { const u = await api('/users/' + enc(v)); if (u.id === me.id) throw new Error('No puedes enviarte mensajes a ti mismo.'); location.hash = '#/messages/' + enc('@' + u.username); }
+      catch (er) { $('#ndm').textContent = er.message; }
+    };
+    if (!th) return;
+    app.querySelectorAll('[data-ms]').forEach(b => b.onclick = () => { MSUB = b.dataset.ms; if (MSUB !== 'chat') SUPT = MSUB; views.messages(key); });
+    if (MSUB !== 'chat') { SUPT = MSUB; return views.support('', $('#msup')); }
+
+    const box = $('#mmsgs'), ta = $('#mtext');
+    const toBottom = () => { box.scrollTop = box.scrollHeight; };
+    const markRead = async () => {
+      const ids = th.items.filter(d => !d.read_at && d.sender_id !== me.id && (d.recipient_id === me.id || (th.team && d.to_admins))).map(d => d.id);
+      if (!ids.length) return;
+      try { await api('/dms', 'PUT', { ids }); ids.forEach(id => { const d = th.items.find(x => x.id === id); if (d) d.read_at = new Date().toISOString(); }); th.unread = 0; $('#convs').innerHTML = convList(); refreshMail(); } catch {}
+    };
+    const redraw = () => { const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60; box.innerHTML = msgsHTML(th); $('#convs').innerHTML = convList(); if (atEnd) toBottom(); };
+    toBottom(); markRead();
+    const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 160) + 'px'; };
+    ta.oninput = grow;
+    ta.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#mc').requestSubmit(); } };
+    $('#mc').onsubmit = async e => {
+      e.preventDefault(); const btn = e.target.querySelector('button'), body = ta.value.trim(); if (!body) return;
+      btn.disabled = true; $('#mcm').textContent = '';
+      try {
+        const d = await api('/dms', 'POST', th.admins ? { to: 'admins', body } : { uid: th.other.id, team: th.team, body });
+        th.items.push({ ...d, sender: { username: me.username }, recipient: th.other }); th.last = Date.now(); list.push(th.items.at(-1));
+        ta.value = ''; grow(); redraw(); toBottom();
+      } catch (er) { $('#mcm').textContent = er.message; }
+      btn.disabled = false; ta.focus();
+    };
+    box.onclick = async e => {
+      const b = e.target.closest('[data-deldm]'); if (!b) return;
+      if (!await confirmBox('¿Eliminar este mensaje? Desaparecerá para los dos.', 'Eliminar')) return;
+      try { await api('/dms/' + b.dataset.deldm, 'DELETE'); th.items = th.items.filter(d => d.id !== +b.dataset.deldm); list = list.filter(d => d.id !== +b.dataset.deldm); redraw(); }
+      catch (er) { toast(er.message); }
+    };
+    // Nuevos mensajes cada 15 segundos mientras la conversación esté abierta (sin borrar lo que escribes)
+    clearInterval(MPOLL);
+    MPOLL = setInterval(async () => {
+      if (document.hidden || !location.hash.startsWith('#/messages') || !document.body.contains(box)) return;
+      try { list = await api('/dms'); const nT = build(), cur = nT[th.key]; if (cur) { th.items = cur.items; } T = Object.assign(nT, { [th.key]: th }); redraw(); markRead(); } catch {}
+    }, 15000);
+  },
   async rules() {
     // Iconos (SVG en línea, heredan el color del texto)
     const ic = {
       eye: '<path d="M12 5C6.5 5 2.7 8.6 1.5 12c1.2 3.4 5 7 10.5 7s9.3-3.6 10.5-7C21.3 8.6 17.5 5 12 5zm0 11.5A4.5 4.5 0 1 1 12 7.5a4.5 4.5 0 0 1 0 9zm0-7a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/>',
       mic: '<path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11h-2z"/>',
       bar: '<path d="M3 13h2v8H3zm4-4h2v12H7zm4-6h2v18h-2zm4 9h2v9h-2zm4-4h2v13h-2z"/>',
+      ok: '<path d="M12 2 4 5v6c0 5 3.4 9.7 8 11 4.6-1.3 8-6 8-11V5l-8-3zm-1.2 14.2L7 12.4l1.4-1.4 2.4 2.4 4.8-4.8L17 10l-6.2 6.2z"/>',
+      ban: '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 2a8 8 0 0 1 6.3 12.9L7.1 5.7A8 8 0 0 1 12 4zM4 12c0-1.8.6-3.5 1.7-4.9l11.2 11.2A8 8 0 0 1 4 12z"/>',
       users: '<path d="M16 11a3 3 0 1 0-3-3 3 3 0 0 0 3 3zm-8 0a3 3 0 1 0-3-3 3 3 0 0 0 3 3zm0 2c-2.3 0-7 1.2-7 3.5V19h14v-2.5C15 14.2 10.3 13 8 13zm8 0c-.3 0-.6 0-1 .1a4.2 4.2 0 0 1 2 3.4V19h6v-2.5c0-2.3-4.7-3.5-7-3.5z"/>'
     };
     const svg = k => `<svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor" aria-hidden="true">${ic[k]}</svg>`;
     const R = [
       { ic: 'eye', t: 'Cheat Indicator siempre activado', d: 'Tus récords deben tener <b>SIEMPRE</b> el <b>Cheat Indicator</b> activado y visible en el vídeo.', c: 'Si no se ve, tu récord será rechazado.', lv: 'hard', lab: 'Rechazo seguro',
-        ok: 'El indicador se ve durante todo el intento.', no: 'Lo tienes desactivado, oculto o recortado del vídeo.' },
+        ok: 'El Cheat Indicator se ve siempre o durante la pantalla final.', no: 'Lo tienes desactivado, oculto o recortado del vídeo.' },
       { ic: 'mic', t: 'Audio de tu micrófono', d: 'Tus récords deben incluir <b>SIEMPRE</b> el <b>audio de tu micrófono</b> (clicks y sonido ambiente).', c: 'Si no tiene audio del micrófono, probablemente tu récord será rechazado.', lv: 'soft', lab: 'Rechazo probable',
         ok: 'Se escuchan tus clicks durante el intento.', no: 'El vídeo solo tiene la música del juego o está en silencio.' },
       { ic: 'bar', t: 'Progresos superiores al 60 %', d: 'Si envías un <b>progreso</b> (no un 100 %), debe ser <b>superior al 60 %</b>.', c: 'Los progresos de 60 % o menos serán rechazados.', lv: 'hard', lab: 'Rechazo seguro', meter: true,
         ok: '61 %, 75 %, 99 %…', no: '60 % o menos.' },
       { ic: 'users', t: 'Community Levels, solo de miembros', d: 'La pestaña <a href="#/community">Community Levels</a> es exclusiva para niveles creados por <b>miembros del servidor de Discord</b>.', c: 'Si envías un nivel que no es tuyo o en el que no participaste, tu petición será rechazada.', lv: 'hard', lab: 'Rechazo seguro',
-        ok: 'Un nivel que creaste tú o en el que colaboraste.', no: 'Un nivel de otra persona, aunque te guste mucho.' }
+        ok: 'Un nivel que creaste tú o en el que colaboraste.', no: 'Un nivel que no es de tu propiedad o en el que no hayas participado.' },
+      { ic: 'ok', t: 'CBF y FPS Bypass permitidos', d: 'Puedes usar <b>CBF</b> (Click Between Frames) y <b>FPS Bypass</b> en tus récords.', c: 'Los récords hechos con CBF o FPS Bypass son válidos.', lv: 'ok', lab: 'Permitido' },
+      { ic: 'ban', t: 'Input Buffer y Dynamics prohibidos', d: 'Mods como <b>Input Buffer</b> o <b>Dynamics</b> están <b>completamente prohibidos</b>.', c: 'Si usas alguno de estos mods, tu récord será rechazado.', lv: 'hard', lab: 'Prohibido' }
     ];
     app.innerHTML = `<h1>Reglas</h1><p class="sub">Léelas antes de enviar un récord o un nivel. Los admins revisan cada envío con estas reglas.</p>
       <div class="rules-top card"><span>📋 <b>${R.length} reglas</b> para que tus envíos sean aceptados a la primera.</span><a class="btn sm" href="#/submit">Ir a Envíos</a></div>
       <ol class="rulelist">${R.map((r, i) => `<li class="rule card lv-${r.lv}" aria-labelledby="rt${i}">
-        <div class="rule-ic">${svg(r.ic)}<span class="rule-n" aria-hidden="true">${i + 1}</span></div>
+        <div class="rule-ic ic-${r.ic}">${svg(r.ic)}<span class="rule-n" aria-hidden="true">${i + 1}</span></div>
         <div class="rule-body"><p class="rule-k">Regla ${i + 1}</p><h2 id="rt${i}">${r.t}</h2><p>${r.d}</p>
           ${r.meter ? `<div class="meter" role="img" aria-label="Barra de progreso: hasta el 60 % se rechaza, desde el 61 % se acepta"><span class="m-no">0–60 % ✕</span><span class="m-ok">61–100 % ✓</span></div>` : ''}
-          <div class="rule-ex"><span class="ex ok"><b>✓ Sí:</b> ${r.ok}</span><span class="ex no"><b>✕ No:</b> ${r.no}</span></div>
-          <p class="rule-c"><span class="tag ${r.lv === 'hard' ? 'rejected' : 'pending'}">${r.lab}</span> ${r.c}</p></div></li>`).join('')}</ol>
-      <h2>Antes de enviar, revisa</h2>
-      <ul class="card checklist">${['El Cheat Indicator se ve en el vídeo', 'Se escucha el audio de tu micrófono', 'Si es un progreso, es superior al 60 %', 'Si envías un nivel, es tuyo o participaste en él'].map(x => `<li>${x}</li>`).join('')}</ul>
+          ${r.ok ? `<div class="rule-ex"><span class="ex ok"><b>✓ Válido:</b> ${r.ok}</span><span class="ex no"><b>✕ No válido:</b> ${r.no}</span></div>` : ''}
+          <p class="rule-c"><span class="tag ${{ hard: 'rejected', soft: 'pending', ok: 'approved' }[r.lv]}">${r.lab}</span> ${r.c}</p></div></li>`).join('')}</ol>
       <div class="card rules-help"><div><b>¿Tienes dudas sobre alguna regla?</b><br><span class="hint" style="margin:0">Escríbeles a los admins desde Soporte y te responderán por notificación.</span></div><a class="btn alt sm" href="#/support" id="ask">Contactar admins</a></div>`;
     $('#ask').onclick = () => { SUPT = 'msg'; };
   },
@@ -821,7 +958,7 @@ const views = {
   },
   async admin() {
     if (me?.role !== 'admin') return app.innerHTML = '<h1>Acceso denegado</h1>';
-    const [pend, lpend, bansAll, rpend, minbox, hist] = await Promise.all([api('/submissions/pending'), api('/lvsubs/pending'), api('/bans/active'), api('/reports/pending'), api('/messages/inbox'), api('/history').catch(() => null)]);
+    const [pend, lpend, bansAll, rpend, minbox, hist, dmu] = await Promise.all([api('/submissions/pending'), api('/lvsubs/pending'), api('/bans/active'), api('/reports/pending'), api('/messages/inbox'), api('/history').catch(() => null), api('/dms/unread').catch(() => ({ team: 0 }))]);
     const bans = bansAll.filter(b => !b.ends_at || new Date(b.ends_at) > new Date());
     const main = levels.filter(l => !l.plus), plus = levels.filter(l => l.plus);
     const opts = list => list.map(l => `<option value="${l.id}">#${l.position} ${esc(l.name)}</option>`).join('');
@@ -875,13 +1012,13 @@ const views = {
     const P = {
       history: histPanel,
       review: `${head('Récords pendientes', pend.length)}${pend.map(recItem).join('') || empty('No hay récords pendientes.')}${head('Niveles enviados pendientes', lpend.length)}${lpend.map(lvlItem).join('') || empty('No hay niveles pendientes.')}`,
-      support: `${head('Reportes pendientes', rpend.length)}${rpend.map(repItem).join('') || empty('No hay reportes pendientes.')}${head('Mensajes de usuarios', minbox.length)}${minbox.map(msgItem).join('') || empty('No hay mensajes pendientes.')}`,
+      support: `<div class="card it dmcard"><span>✉ <b>Mensajes a los admins</b> · ${dmu.team ? `<span class="cnt">${dmu.team}</span> sin leer` : 'nada sin leer'}</span><a class="btn sm" href="#/messages">Abrir bandeja</a></div>${head('Reportes pendientes', rpend.length)}${rpend.map(repItem).join('') || empty('No hay reportes pendientes.')}${head('Mensajes de usuarios', minbox.length)}${minbox.map(msgItem).join('') || empty('No hay mensajes pendientes.')}`,
       bans: `${head('Baneos')}${fBan}${head('Baneos activos', bans.length)}<ul class="bans">${bans.map(b => `<li class="ban"><span><b>${esc(b.profiles?.username)}</b> · ${b.ends_at ? 'hasta ' + fmt(b.ends_at) : 'permanente'} · ${esc(b.reason)}</span><button class="sm alt" data-unban="${b.id}" aria-label="Quitar baneo a ${esc(b.profiles?.username)}">Quitar baneo</button></li>`).join('')}</ul>${bans.length ? '' : empty('No hay baneos activos.')}`,
       list: `<div class="two"><section>${head('Añadir un nivel a la Lista')}${fLevel}</section><section>${head('Añadir jugador a un nivel')}${fPlayer('pl', main, 'Añadir jugador a un nivel de la Lista')}</section></div>${manage('m-list', 'Gestionar lista', main)}`,
       plus: `<div class="two"><section>${head('Añadir un nivel a la Lista +')}${fLevelPlus}</section><section>${head('Añadir jugador a la Lista +')}${fPlayer('pp', plus, 'Añadir jugador a un nivel de la Lista +')}</section></div>${manage('m-plus', 'Gestionar Lista +', plus)}`,
       community: `${head('Añadir un nivel de la comunidad')}${fComm}`
     };
-    const tabs = [['review', 'Revisión', pend.length + lpend.length], ['support', 'Soporte', rpend.length + minbox.length], ['bans', 'Baneos'], ['list', 'Lista'], ['plus', 'Lista +'], ['community', 'Comunidad'], ['history', 'Historial']];
+    const tabs = [['review', 'Revisión', pend.length + lpend.length], ['support', 'Soporte', rpend.length + minbox.length + (dmu.team || 0)], ['bans', 'Baneos'], ['list', 'Lista'], ['plus', 'Lista +'], ['community', 'Comunidad'], ['history', 'Historial']];
     if (me.owner) { tabs.push(['admins', 'Admins']); P.admins = `${head('Administradores')}<form class="card af" id="ad" aria-label="Dar o quitar rango de admin">${fl('Nombre de perfil', '<input name="us" required>')}<button>Dar rango admin</button><button type="button" class="alt" id="adx">Quitar rango admin</button></form>`; }
     if (!tabs.some(t => t[0] === AT)) AT = 'review';
     const flashNow = AFLASH, undoNow = AUNDO; AFLASH = ''; AUNDO = null;
@@ -955,7 +1092,8 @@ const views = {
 
 async function route() {
   const [, r, rawId] = (location.hash || '#/').slice(1).split('/'), id = decodeURIComponent(rawId || '');
-  const view = { '': 'list', level: 'level', leaderboard: 'leaderboard', submit: 'submit', rules: 'rules', login: 'login', player: 'player', account: 'account', admin: 'admin', community: 'community', support: 'support', plus: 'plus', moons: 'moons' }[r || ''] || 'list';
+  const view = { '': 'list', level: 'level', leaderboard: 'leaderboard', submit: 'submit', rules: 'rules', login: 'login', player: 'player', account: 'account', admin: 'admin', community: 'community', support: 'supportGo', messages: 'messages', plus: 'plus', moons: 'moons' }[r || ''] || 'list';
+  if (view !== 'messages') { clearInterval(MPOLL); MPOLL = 0; }
   try { levels = await api('/levels'); await views[view](id); } catch (e) { if (/inicia(r)? sesión/i.test(e.message)) { me = null; nav(); return location.hash = '#/login'; } app.innerHTML = `<p class="msg">${esc(e.message)}</p>`; }
   app.classList.remove('in'); void app.offsetWidth; app.classList.add('in'); nav(); window.scrollTo(0, 0);
 }
@@ -982,10 +1120,21 @@ app.addEventListener('click', async e => {
 
 // Campana de notificaciones
 const bellIcon = '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 22a2.5 2.5 0 0 0 2.4-1.8h-4.8A2.5 2.5 0 0 0 12 22zm7-6.5V11a7 7 0 0 0-5.5-6.8V3.5a1.5 1.5 0 0 0-3 0v.7A7 7 0 0 0 5 11v4.5L3 17.5V19h18v-1.5z"/></svg>';
+const mailIcon = '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 4-8 5-8-5V6l8 5 8-5z"/></svg>';
+async function refreshMail() { // sobre con los mensajes sin leer
+  const el = $('#mail'); if (!el) return;
+  if (!me) { el.innerHTML = ''; UNREAD = { mine: 0, team: 0, total: 0 }; return; }
+  try { UNREAD = await api('/dms/unread'); } catch { return; }
+  const n = UNREAD.total;
+  el.innerHTML = `<a class="mailbtn" href="#/messages" aria-label="Mensajes${n ? ` (${n} sin leer)` : ''}">${mailIcon}</a>${n ? `<span class="badge">${n > 9 ? '9+' : n}</span>` : ''}`;
+  nav();
+}
 async function refreshBell() {
+  refreshMail();
   const el = $('#bell'); if (!el) return;
   if (!me) { el.innerHTML = ''; return; }
   let list; try { list = await api('/notifications'); } catch { return; }
+  list = list.filter(x => x.type !== 'note' && x.type !== 'reply'); // las notas y respuestas de los admins ahora llegan a Mensajes
   if (opt('ignorefw') === '1') list = list.filter(x => x.type !== 'follow'); // opción: ignorar avisos de nuevos seguidores
   const n = list.filter(x => !x.is_read).length;
   el.innerHTML = `<button class="bellbtn" aria-label="Notificaciones">${bellIcon}</button>${n ? `<span class="badge">${n > 9 ? '9+' : n}</span>` : ''}
