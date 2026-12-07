@@ -98,11 +98,11 @@ const board = db => {
   const meta = Object.fromEntries(db.meta.map(m => [m.key, m])), t = {}, get = (n, av) => (t[norm(n)] ||= { name: n, avatar: av || '', levelPts: 0, moons: 0, levels: [], plusLevels: [], progress: [] });
   const group = flag => db.levels.filter(l => !!l.plus === flag);
   group(false).forEach((l, i) => db.records.filter(r => r.level_id === l.id).forEach(r => {
-    const p = get(r.player, r.avatar_url), e = { id: l.id, name: l.name, position: i + 1, percent: r.percent, points: r.percent === 100 ? points(i + 1) : 0, video: r.video || '', rid: r.id };
+    const p = get(r.player, r.avatar_url), e = { id: l.id, name: l.name, position: i + 1, percent: r.percent, points: r.percent === 100 ? points(i + 1) : 0, video: r.video || '', lvideo: l.video || '', rid: r.id };
     if (r.percent === 100) { p.levels.push(e); p.levelPts += e.points; } else p.progress.push(e); // solo el 100% da puntos
   }));
   group(true).forEach((l, i) => db.records.filter(r => r.level_id === l.id).forEach(r => { // Lista +: da lunas, no puntos
-    const p = get(r.player, r.avatar_url), mo = r.percent === 100 ? (MOONS[l.difficulty] || 0) : 0, e = { id: l.id, name: l.name, position: i + 1, percent: r.percent, moons: mo, plus: true, video: r.video || '', rid: r.id };
+    const p = get(r.player, r.avatar_url), mo = r.percent === 100 ? (MOONS[l.difficulty] || 0) : 0, e = { id: l.id, name: l.name, position: i + 1, percent: r.percent, moons: mo, plus: true, video: r.video || '', lvideo: l.video || '', difficulty: l.difficulty || '', rid: r.id };
     if (r.percent === 100) { p.plusLevels.push(e); p.moons += mo; } else p.progress.push(e);
   }));
   db.meta.forEach(m => { if (Number(m.bonus)) get(m.name); });
@@ -234,17 +234,19 @@ const H = {
   },
   'GET players': async x => {
     const db = await loadDB(), full = board(db), i = full.findIndex(p => norm(p.name) === x.key), r = ranked(db).findIndex(p => norm(p.name) === x.key);
-    const [pr] = await rest(`profiles?select=id,username,avatar_url,bio,links&username_lc=eq.${enc(x.key)}`);
+    const [pr] = await rest(`profiles?select=id,username,avatar_url,bio,links,frame&username_lc=eq.${enc(x.key)}`)
+      .catch(() => rest(`profiles?select=id,username,avatar_url,bio,links&username_lc=eq.${enc(x.key)}`)); // por si aún no se ejecutó la migración 12
     if (i < 0 && !pr) throw new Error('Jugador no encontrado.');
     const m = db.meta.find(q => q.key === x.key), ad = pr && db.admins.find(a => a.user_id === pr.id);
     const p = full[i] || { name: x.name, avatar: '', levelPts: 0, moons: 0, bonus: 0, title: m?.title || '', points: 0, levels: [], plusLevels: [], progress: [] };
     const fol = pr ? await rest(`follows?select=follower_id&followed_id=eq.${pr.id}&limit=1000`) : [], fing = pr ? await rest(`follows?select=followed_id&follower_id=eq.${pr.id}&limit=1000`) : [];
-    return { ...p, pid: pr?.id || null, followers: fol.length, following: fing.length, iFollow: !!me && fol.some(f => f.follower_id === me.id), published: pr ? await rest(`level_submissions?select=id,name,creator,difficulty,video&user_id=eq.${pr.id}&status=eq.accepted&order=approved_at.desc`) : [], name: pr?.username || p.name, avatar: pr?.avatar_url || p.avatar, rank: r < 0 ? null : r + 1, role: ad ? 'admin' : pr ? 'user' : null, owner: !!ad?.is_owner, profile: { bio: pr?.bio || '', links: pr?.links || {} } };
+    return { ...p, pid: pr?.id || null, followers: fol.length, following: fing.length, iFollow: !!me && fol.some(f => f.follower_id === me.id), published: pr ? await rest(`level_submissions?select=id,name,creator,difficulty,video&user_id=eq.${pr.id}&status=eq.accepted&order=approved_at.desc`) : [], name: pr?.username || p.name, avatar: pr?.avatar_url || p.avatar, rank: r < 0 ? null : r + 1, role: ad ? 'admin' : pr ? 'user' : null, owner: !!ad?.is_owner, profile: { bio: pr?.bio || '', links: pr?.links || {}, frame: pr?.frame || '' } };
   },
   'POST logout': () => { store.removeItem('sb'); S = null; return { ok: true }; },
   'PUT profile': async x => {
     need(); const b = x.body, patch = {};
     if (b.bio !== undefined) patch.bio = String(b.bio).slice(0, 300);
+    if (b.frame !== undefined) { if (b.frame && !FRAMES[b.frame]) throw new Error('Marco no válido.'); patch.frame = b.frame || null; }
     if (b.links) { patch.links = {}; for (const k of Object.keys(socials)) { const v = String(b.links[k] || '').trim(); if (!v) continue; if (!/^https:\/\/\S{3,200}$/.test(v)) throw new Error(`El enlace de ${socials[k]} debe empezar por https://`); patch.links[k] = v; } }
     await rest(`profiles?id=eq.${me.id}`, { method: 'PATCH', headers: min, body: patch }); inv(); return { ok: true };
   },
@@ -487,20 +489,54 @@ const mySubs = (subs, lsubs) => {
 const avatar = (p, big) => p.avatar ? `<img class="av${big ? ' big' : ''}" src="${esc(p.avatar)}" alt="">` : `<div class="av${big ? ' big' : ''}">${esc((p.name || '?')[0].toUpperCase())}</div>`;
 const prof = n => `#/player/${encodeURIComponent(n)}`;
 const socials = { youtube: 'YouTube', twitter: 'X / Twitter', twitch: 'Twitch', tiktok: 'TikTok', instagram: 'Instagram' };
+// Marcos de perfil (el nombre es el que ve el usuario; los colores están en style.css → .fr-...)
+const FRAMES = { gold: 'Dorado', ice: 'Hielo', fire: 'Fuego', emerald: 'Esmeralda', galaxy: 'Galaxia', rainbow: 'Arcoíris' };
+// Iconos de redes sociales (dibujo propio, no son los logotipos oficiales).
+// Si subes los logos oficiales a img/redes/ (youtube.png, twitter.png, twitch.png, tiktok.png, instagram.png) se usarán esos.
+const SOC_ICON = {
+  youtube: '<path d="M8 5.5v13l11-6.5z"/>',
+  twitter: '<path d="M12 2a10 10 0 1 0 4.5 18.9l-.9-1.8A8 8 0 1 1 20 12v1.2a1.8 1.8 0 0 1-3.6 0V7.5h-2v.9A4.9 4.9 0 1 0 15 15.8a3.8 3.8 0 0 0 7-2.6V12A10 10 0 0 0 12 2zm0 12.9a2.9 2.9 0 1 1 0-5.8 2.9 2.9 0 0 1 0 5.8z"/>',
+  twitch: '<path d="M12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM6.3 6.3l1.4 1.4a6.5 6.5 0 0 0 0 8.6l-1.4 1.4a8.5 8.5 0 0 1 0-11.4zm11.4 0a8.5 8.5 0 0 1 0 11.4l-1.4-1.4a6.5 6.5 0 0 0 0-8.6zM3.5 3.5l1.4 1.4a10.5 10.5 0 0 0 0 14.2l-1.4 1.4a12.5 12.5 0 0 1 0-17zm17 0a12.5 12.5 0 0 1 0 17l-1.4-1.4a10.5 10.5 0 0 0 0-14.2z"/>',
+  tiktok: '<path d="M9 3v11.3A3.5 3.5 0 1 0 11 17.5V8h6V3z"/>',
+  instagram: '<path d="M9 4 7.5 6H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-3.5L15 4zm3 4.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zm0 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/>'
+};
+const socIcon = k => `<span class="soc-ic"><img class="soc-img" src="img/redes/${k}.png" alt="" width="18" height="18"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">${SOC_ICON[k] || '<path d="M10.6 13.4a1 1 0 0 1 0-1.4l3.5-3.5a1 1 0 1 1 1.4 1.4L12 13.4a1 1 0 0 1-1.4 0zM8.5 19a4.5 4.5 0 0 1-3.2-7.7l2-2 1.4 1.4-2 2a2.5 2.5 0 0 0 3.6 3.6l2-2 1.4 1.4-2 2A4.5 4.5 0 0 1 8.5 19zm7.6-5.7-1.4-1.4 2-2a2.5 2.5 0 0 0-3.6-3.6l-2 2L9.7 6.9l2-2a4.5 4.5 0 0 1 6.4 6.4z"/>'}</svg></span>`;
+// Si el logo oficial existe se muestra; si no, se queda el icono propio
+document.addEventListener('load', e => { if (e.target.classList?.contains('soc-img')) e.target.parentElement.classList.add('has-img'); }, true);
+// Miniatura para las tarjetas del perfil: vídeo del récord; si no es de YouTube, el vídeo del nivel
+const thumbOf = (...vids) => { const id = vids.map(ytId).find(Boolean); return id ? `style="background-image:url(https://img.youtube.com/vi/${id}/mqdefault.jpg)"` : ''; };
 const resize = f => new Promise((ok, no) => { const i = new Image(); i.onload = () => { const c = document.createElement('canvas'), s = Math.min(i.width, i.height); c.width = c.height = 96;
   c.getContext('2d').drawImage(i, (i.width - s) / 2, (i.height - s) / 2, s, s, 0, 0, 96, 96); ok(c.toDataURL('image/jpeg', .75)); }; i.onerror = no; i.src = URL.createObjectURL(f); });
 
 function profileHTML(p) {
-  const links = Object.entries(p.profile?.links || {}).filter(([, v]) => /^https:\/\//.test(v)).map(([k, v]) => `<a class="tag" href="${esc(v)}" target="_blank" rel="noopener nofollow">${socials[k] || k}</a>`).join(' ');
-  const lv = l => `<div><a href="#/level/${l.id}">#${l.position} ${esc(l.name)}</a> <span class="tag">${l.percent === 100 ? (l.plus ? '🌙 ' + l.moons : l.points + ' pts') : l.percent + '%'}</span> ${l.video ? `<a href="${esc(l.video)}" target="_blank" rel="noopener">vídeo</a>` : ''} ${me?.role === 'admin' && l.rid ? `<button class="sm alt" data-edv="${l.rid}">Editar</button>` : ''}</div>`;
-  return `<div class="card prof">${avatar(p, 1)}<div><h1 style="margin:0">${esc(p.name)}</h1>
+  const fr = FRAMES[p.profile?.frame] ? p.profile.frame : '';
+  const links = Object.entries(p.profile?.links || {}).filter(([, v]) => /^https:\/\//.test(v))
+    .map(([k, v]) => `<a class="soc soc-${esc(k)}" href="${esc(v)}" target="_blank" rel="noopener nofollow" title="${esc(socials[k] || k)}">${socIcon(k)}<span>${esc(socials[k] || k)}</span></a>`).join('');
+  const admin = me?.role === 'admin';
+  // Tarjeta de un nivel completado o con progreso: miniatura del vídeo del récord
+  const lv = l => {
+    const done = l.percent === 100, vid = /^https?:\/\//.test(l.video) ? l.video : '';
+    const val = done ? (l.plus ? `🌙 ${l.moons}` : `${l.points} pts`) : `${l.percent}%`;
+    return `<article class="pcard${done ? '' : ' prog'}">
+      <a class="pc-th" ${thumbOf(l.video, l.lvideo)} href="${vid ? esc(vid) : '#/level/' + l.id}"${vid ? ' target="_blank" rel="noopener nofollow"' : ''} aria-label="${vid ? 'Ver el vídeo del récord en ' : 'Abrir '}${esc(l.name)}">
+        <span class="pc-pos">#${l.position}${l.plus ? ' · Lista +' : ''}</span>${vid ? '<span class="pc-play" aria-hidden="true">▶</span>' : ''}${thumbOf(l.video, l.lvideo) ? '' : '<span class="pc-none">Sin vídeo</span>'}
+        ${done ? '' : `<span class="pc-bar" aria-hidden="true"><i style="width:${l.percent}%"></i></span>`}</a>
+      <div class="pc-body"><a class="pc-name" href="#/level/${l.id}">${esc(l.name)}</a>
+        <div class="pc-meta"><span class="tag ${done ? (l.plus ? 'plus' : 'approved') : 'pending'}">${val}</span>${l.plus && l.difficulty ? ` <span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span>` : ''}
+          ${admin && l.rid ? `<button class="sm alt" data-edv="${l.rid}" aria-label="Editar récord de ${esc(p.name)} en ${esc(l.name)}">Editar</button>` : ''}</div></div></article>`;
+  };
+  const pub = n => `<article class="pcard"><a class="pc-th" ${thumbOf(n.video)} href="${/^https:\/\//.test(n.video || '') ? esc(n.video) : '#/community'}"${n.video ? ' target="_blank" rel="noopener nofollow"' : ''} aria-label="${esc(n.name)}">
+      ${n.video ? '<span class="pc-play" aria-hidden="true">▶</span>' : '<span class="pc-none">Sin vídeo</span>'}</a>
+    <div class="pc-body"><a class="pc-name" href="#/community">${esc(n.name)}</a><div class="pc-meta"><span class="tag ${dcls(n.difficulty)}">${esc(n.difficulty)}</span> <small>por ${esc(n.creator)}</small></div></div></article>`;
+  const sec = (title, list, card, empty) => `<h2>${title} <span class="pill">${list.length}</span></h2>${list.length ? `<div class="pgrid">${list.map(card).join('')}</div>` : `<div class="card empty">${empty}</div>`}`;
+  return `<div class="card prof${fr ? ' fr fr-' + fr : ''}"><div class="av-wrap">${avatar(p, 1)}</div><div class="prof-info"><h1>${esc(p.name)}</h1>
     <p class="sub" style="margin:2px 0 8px">${p.rank ? `Top #${p.rank} · ` : ''}${p.points} puntos ${p.title ? `<span class="tag approved">${esc(p.title)}</span>` : ''} ${p.owner ? '<span class="tag pending">Owner</span>' : p.role === 'admin' ? '<span class="tag pending">Admin</span>' : ''}</p>
-    ${p.pid ? `<p class="sub" style="margin:0 0 8px">👥 ${p.followers} seguidores · ${p.following} siguiendo</p>` : ''}${p.profile?.bio ? `<p style="margin:0 0 8px;white-space:pre-wrap">${esc(p.profile.bio)}</p>` : ''}${links}</div></div>
+    ${p.pid ? `<p class="sub" style="margin:0 0 8px">👥 ${p.followers} seguidores · ${p.following} siguiendo</p>` : ''}${p.profile?.bio ? `<p style="margin:0 0 8px;white-space:pre-wrap">${esc(p.profile.bio)}</p>` : ''}${links ? `<div class="socials">${links}</div>` : ''}</div></div>
     <div class="card grid"><div class="stat"><span>Puntos por niveles</span><b>${p.levelPts}</b></div><div class="stat"><span>Puntos extra</span><b>${p.bonus}</b></div><div class="stat"><span>🌙 Lunas</span><b>${p.moons || 0}</b></div></div>
-    <h2>Niveles completados (${p.levels.length})</h2><div class="card">${p.levels.map(lv).join('') || 'Todavía no ha completado ningún nivel de la lista.'}</div>
-    <h2>Lista + completados (${(p.plusLevels || []).length})</h2><div class="card">${(p.plusLevels || []).map(lv).join('') || 'Todavía no ha completado ningún nivel de la Lista +.'}</div>
-    ${p.progress.length ? `<h2>Progresos</h2><div class="card">${p.progress.map(lv).join('')}</div>` : ''}
-    <h2>Niveles publicados (${(p.published || []).length})</h2><div class="card">${(p.published || []).map(n => `<div><a href="#/community">${esc(n.name)}</a> <span class="tag approved">${esc(n.difficulty)}</span> <small>por ${esc(n.creator)}</small> ${n.video ? `<a href="${esc(n.video)}" target="_blank" rel="noopener nofollow">vídeo</a>` : ''}</div>`).join('') || 'Todavía no ha publicado ningún nivel.'}</div>`;
+    ${sec('Niveles completados', p.levels, lv, 'Todavía no ha completado ningún nivel de la lista.')}
+    ${sec('Lista + completados', p.plusLevels || [], lv, 'Todavía no ha completado ningún nivel de la Lista +.')}
+    ${p.progress.length ? sec('Progresos', p.progress, lv, '') : ''}
+    ${sec('Niveles publicados', p.published || [], pub, 'Todavía no ha publicado ningún nivel.')}`;
 }
 
 function confirmBox(text, ok) {
@@ -948,15 +984,20 @@ const views = {
     const [p, subs, lsubs] = await Promise.all([api('/players/' + enc(me.username)), api('/submissions/mine'), api('/lvsubs/mine')]);
     const pr = p.profile || {};
     app.innerHTML = profileHTML(p) + `<h2>Editar perfil</h2><form class="card" id="ep"><p class="sub" style="margin:0 0 6px">Tu foto de perfil se toma de tu cuenta de Discord. Si la cambiaste, <a href="${AUTH_URL}">actualízala aquí</a> (vuelves a entrar con Discord y se sincroniza).</p>
+      <fieldset class="frames"><legend>Marco del perfil</legend>${[['', 'Sin marco'], ...Object.entries(FRAMES)].map(([k, n]) => `<label class="frm"><input type="radio" name="frame" value="${k}"${(pr.frame || '') === k ? ' checked' : ''}><span class="frm-sw${k ? ' fr fr-' + k : ''}" aria-hidden="true"></span><span>${n}</span></label>`).join('')}</fieldset>
       <label>Nota del perfil</label><textarea name="bio" rows="3" maxlength="300">${esc(pr.bio)}</textarea>
-      ${Object.entries(socials).map(([k, n]) => `<label>${n}</label><input name="${k}" placeholder="https://..." value="${esc(pr.links?.[k])}">`).join('')}
+      <div class="grid">${Object.entries(socials).map(([k, n]) => `<div><label for="sl-${k}" class="soc-l soc-${k}">${socIcon(k)} ${n}</label><input id="sl-${k}" name="${k}" placeholder="https://..." value="${esc(pr.links?.[k])}"></div>`).join('')}</div>
       <button>Guardar perfil</button><div class="msg" id="pm2"></div></form>
       <h2>Mis envíos</h2><div class="card">${mySubs(subs, lsubs)}</div>
       <button id="out" class="ghost">Cerrar sesión</button>`;
+    $('#ep').onchange = e => { // vista previa del marco al elegirlo
+      if (e.target.name !== 'frame') return;
+      const c = app.querySelector('.card.prof'), v = e.target.value; if (c) c.className = 'card prof' + (v ? ' fr fr-' + v : '');
+    };
     $('#ep').onsubmit = async e => {
       e.preventDefault(); const f = e.target;
       try {
-        await api('/profile', 'PUT', { bio: f.bio.value, links: Object.fromEntries(Object.keys(socials).map(k => [k, f[k].value])) });
+        await api('/profile', 'PUT', { bio: f.bio.value, frame: f.frame.value, links: Object.fromEntries(Object.keys(socials).map(k => [k, f[k].value])) });
         await views.account(); $('#pm2').className = 'msg ok'; $('#pm2').textContent = 'Perfil guardado.';
       } catch (er) { $('#pm2').textContent = er.message; }
     };
