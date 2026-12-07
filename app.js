@@ -235,6 +235,7 @@ const H = {
     if (!/^https?:\/\//.test(video)) throw new Error('Añade un enlace de vídeo válido (https://...).');
     const percent = Math.round(+(x.body.percent ?? 100));
     if (!(percent >= 1 && percent <= 100)) throw new Error('El porcentaje debe estar entre 1 y 100.');
+    if (percent <= 60) throw new Error('Los progresos deben ser superiores al 60 % (regla 3).');
     if (x.body.plus && !(await loadDB()).levels.some(l => l.plus && norm(l.name) === norm(level))) throw new Error('Ese nivel no está en la Lista +.');
     return created(await rest('submissions', { method: 'POST', headers: rep, body: { user_id: me.id, percent, ...(x.body.plus ? { plus: true } : {}), level_name: level, video: video.slice(0, 300), notes: String(x.body.notes || '').slice(0, 300) } }));
   },
@@ -632,7 +633,8 @@ const views = {
     const ban = bans.find(b => !b.ends_at || new Date(b.ends_at) > new Date());
     const mainLv = levels.filter(l => !l.plus), plusLv = levels.filter(l => l.plus), pend = [...subs, ...lsubs].filter(x => x.status === 'pending').length;
     const recFields = `<div class="grid"><div><label for="vd">Enlace del vídeo</label><input id="vd" name="vd" type="url" placeholder="https://youtube.com/..." required></div>
-      <div><label for="pc">Porcentaje <small>(100 = completado)</small></label><input id="pc" name="pc" type="number" min="1" max="100" value="100" required></div></div>
+      <div><label for="pc">Porcentaje <small>(100 = completado; progresos desde 61)</small></label><input id="pc" name="pc" type="number" min="61" max="100" value="100" required></div></div>
+      <p class="hint">Recuerda: Cheat Indicator activado, audio del micrófono y progresos superiores al 60 %. <a href="#/rules">Ver reglas</a></p>
       <label for="nt">Notas <small>(opcional)</small></label><textarea id="nt" name="nt" rows="2" maxlength="300"></textarea><button>Enviar récord</button>`;
     const forms = {
       rec: () => `<form class="card" id="f"><label for="lv">Nombre del nivel</label><input id="lv" name="lv" maxlength="60" required list="lvs" placeholder="Escribe el nombre del nivel" autocomplete="off"><datalist id="lvs">${mainLv.map(l => `<option value="${esc(l.name)}">`).join('')}</datalist>${recFields}</form>`,
@@ -762,12 +764,36 @@ const views = {
     await load(); draw();
   },
   async rules() {
-    app.innerHTML = `<h1>Reglas</h1><div class="card"><ol class="rules">
-      <li>Solo se aceptan niveles completados por miembros del servidor de Discord.</li>
-      <li>El vídeo debe mostrar el nivel completo, con la pantalla de completion.</li>
-      <li>No se permiten hacks, bots ni cheats.</li>
-      <li>Si un moderador lo pide, el jugador debe enviar evidencia extra de la completition.</li>
-      <li>Debes de tener el Cheat Indicator siempre activado, en caso de que no, tu completition será ignorada.</li></ol></div>`;
+    // Iconos (SVG en línea, heredan el color del texto)
+    const ic = {
+      eye: '<path d="M12 5C6.5 5 2.7 8.6 1.5 12c1.2 3.4 5 7 10.5 7s9.3-3.6 10.5-7C21.3 8.6 17.5 5 12 5zm0 11.5A4.5 4.5 0 1 1 12 7.5a4.5 4.5 0 0 1 0 9zm0-7a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/>',
+      mic: '<path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11h-2z"/>',
+      bar: '<path d="M3 13h2v8H3zm4-4h2v12H7zm4-6h2v18h-2zm4 9h2v9h-2zm4-4h2v13h-2z"/>',
+      users: '<path d="M16 11a3 3 0 1 0-3-3 3 3 0 0 0 3 3zm-8 0a3 3 0 1 0-3-3 3 3 0 0 0 3 3zm0 2c-2.3 0-7 1.2-7 3.5V19h14v-2.5C15 14.2 10.3 13 8 13zm8 0c-.3 0-.6 0-1 .1a4.2 4.2 0 0 1 2 3.4V19h6v-2.5c0-2.3-4.7-3.5-7-3.5z"/>'
+    };
+    const svg = k => `<svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor" aria-hidden="true">${ic[k]}</svg>`;
+    const R = [
+      { ic: 'eye', t: 'Cheat Indicator siempre activado', d: 'Tus récords deben tener <b>SIEMPRE</b> el <b>Cheat Indicator</b> activado y visible en el vídeo.', c: 'Si no se ve, tu récord será rechazado.', lv: 'hard', lab: 'Rechazo seguro',
+        ok: 'El indicador se ve durante todo el intento.', no: 'Lo tienes desactivado, oculto o recortado del vídeo.' },
+      { ic: 'mic', t: 'Audio de tu micrófono', d: 'Tus récords deben incluir <b>SIEMPRE</b> el <b>audio de tu micrófono</b> (clicks y sonido ambiente).', c: 'Si no tiene audio del micrófono, probablemente tu récord será rechazado.', lv: 'soft', lab: 'Rechazo probable',
+        ok: 'Se escuchan tus clicks durante el intento.', no: 'El vídeo solo tiene la música del juego o está en silencio.' },
+      { ic: 'bar', t: 'Progresos superiores al 60 %', d: 'Si envías un <b>progreso</b> (no un 100 %), debe ser <b>superior al 60 %</b>.', c: 'Los progresos de 60 % o menos serán rechazados.', lv: 'hard', lab: 'Rechazo seguro', meter: true,
+        ok: '61 %, 75 %, 99 %…', no: '60 % o menos.' },
+      { ic: 'users', t: 'Community Levels, solo de miembros', d: 'La pestaña <a href="#/community">Community Levels</a> es exclusiva para niveles creados por <b>miembros del servidor de Discord</b>.', c: 'Si envías un nivel que no es tuyo o en el que no participaste, tu petición será rechazada.', lv: 'hard', lab: 'Rechazo seguro',
+        ok: 'Un nivel que creaste tú o en el que colaboraste.', no: 'Un nivel de otra persona, aunque te guste mucho.' }
+    ];
+    app.innerHTML = `<h1>Reglas</h1><p class="sub">Léelas antes de enviar un récord o un nivel. Los admins revisan cada envío con estas reglas.</p>
+      <div class="rules-top card"><span>📋 <b>${R.length} reglas</b> para que tus envíos sean aceptados a la primera.</span><a class="btn sm" href="#/submit">Ir a Envíos</a></div>
+      <ol class="rulelist">${R.map((r, i) => `<li class="rule card lv-${r.lv}" aria-labelledby="rt${i}">
+        <div class="rule-ic">${svg(r.ic)}<span class="rule-n" aria-hidden="true">${i + 1}</span></div>
+        <div class="rule-body"><p class="rule-k">Regla ${i + 1}</p><h2 id="rt${i}">${r.t}</h2><p>${r.d}</p>
+          ${r.meter ? `<div class="meter" role="img" aria-label="Barra de progreso: hasta el 60 % se rechaza, desde el 61 % se acepta"><span class="m-no">0–60 % ✕</span><span class="m-ok">61–100 % ✓</span></div>` : ''}
+          <div class="rule-ex"><span class="ex ok"><b>✓ Sí:</b> ${r.ok}</span><span class="ex no"><b>✕ No:</b> ${r.no}</span></div>
+          <p class="rule-c"><span class="tag ${r.lv === 'hard' ? 'rejected' : 'pending'}">${r.lab}</span> ${r.c}</p></div></li>`).join('')}</ol>
+      <h2>Antes de enviar, revisa</h2>
+      <ul class="card checklist">${['El Cheat Indicator se ve en el vídeo', 'Se escucha el audio de tu micrófono', 'Si es un progreso, es superior al 60 %', 'Si envías un nivel, es tuyo o participaste en él'].map(x => `<li>${x}</li>`).join('')}</ul>
+      <div class="card rules-help"><div><b>¿Tienes dudas sobre alguna regla?</b><br><span class="hint" style="margin:0">Escríbeles a los admins desde Soporte y te responderán por notificación.</span></div><a class="btn alt sm" href="#/support" id="ask">Contactar admins</a></div>`;
+    $('#ask').onclick = () => { SUPT = 'msg'; };
   },
   async login() {
     if (me) return location.hash = '#/account';
