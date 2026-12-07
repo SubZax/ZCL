@@ -105,10 +105,9 @@ const board = db => {
     const p = get(r.player, r.avatar_url), mo = r.percent === 100 ? (MOONS[l.difficulty] || 0) : 0, e = { id: l.id, name: l.name, position: i + 1, percent: r.percent, moons: mo, plus: true, video: r.video || '', lvideo: l.video || '', difficulty: l.difficulty || '', rid: r.id };
     if (r.percent === 100) { p.plusLevels.push(e); p.moons += mo; } else p.progress.push(e);
   }));
-  db.meta.forEach(m => { if (Number(m.bonus)) get(m.name); });
   return Object.entries(t).map(([k, p]) => {
-    const m = meta[k] || {}, lp = Math.round(p.levelPts * 100) / 100, bonus = Number(m.bonus) || 0;
-    return { ...p, levelPts: lp, bonus, title: m.title || '', points: Math.round((lp + bonus) * 100) / 100 };
+    const m = meta[k] || {}, lp = Math.round(p.levelPts * 100) / 100;
+    return { ...p, levelPts: lp, title: m.title || '', points: lp }; // los puntos salen solo de los niveles completados
   }).sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
 };
 const moonRanked = db => board(db).filter(p => p.moons > 0).sort((a, b) => b.moons - a.moons || a.name.localeCompare(b.name)).map((p, i) => ({ ...p, rank: i + 1 }));
@@ -238,7 +237,7 @@ const H = {
       .catch(() => rest(`profiles?select=id,username,avatar_url,bio,links&username_lc=eq.${enc(x.key)}`)); // por si aún no se ejecutó la migración 12
     if (i < 0 && !pr) throw new Error('Jugador no encontrado.');
     const m = db.meta.find(q => q.key === x.key), ad = pr && db.admins.find(a => a.user_id === pr.id);
-    const p = full[i] || { name: x.name, avatar: '', levelPts: 0, moons: 0, bonus: 0, title: m?.title || '', points: 0, levels: [], plusLevels: [], progress: [] };
+    const p = full[i] || { name: x.name, avatar: '', levelPts: 0, moons: 0, title: m?.title || '', points: 0, levels: [], plusLevels: [], progress: [] };
     const fol = pr ? await rest(`follows?select=follower_id&followed_id=eq.${pr.id}&limit=1000`) : [], fing = pr ? await rest(`follows?select=followed_id&follower_id=eq.${pr.id}&limit=1000`) : [];
     return { ...p, pid: pr?.id || null, followers: fol.length, following: fing.length, iFollow: !!me && fol.some(f => f.follower_id === me.id), published: pr ? await rest(`level_submissions?select=id,name,creator,difficulty,video&user_id=eq.${pr.id}&status=eq.accepted&order=approved_at.desc`) : [], name: pr?.username || p.name, avatar: pr?.avatar_url || p.avatar, rank: r < 0 ? null : r + 1, role: ad ? 'admin' : pr ? 'user' : null, owner: !!ad?.is_owner, profile: { bio: pr?.bio || '', links: pr?.links || {}, frame: pr?.frame || '' } };
   },
@@ -407,8 +406,7 @@ const H = {
   }),
   'DELETE records': A(async x => { await rest(`records?id=eq.${x.id}`, { method: 'DELETE' }); inv(); return { ok: true }; }),
   'PUT players/admin': A(async x => {
-    const bonus = Math.round((+x.body.bonus || 0) * 100) / 100;
-    await rest('player_meta?on_conflict=key', { method: 'POST', headers: up, body: { key: x.key, name: x.name, bonus, title: String(x.body.title || '').trim().slice(0, 30) } }); inv(); return { ok: true };
+    await rest('player_meta?on_conflict=key', { method: 'POST', headers: up, body: { key: x.key, name: x.name, title: String(x.body.title || '').trim().slice(0, 30) } }); inv(); return { ok: true };
   })
 };
 const api = async (url, method = 'GET', body = {}) => {
@@ -508,7 +506,7 @@ const thumbOf = (...vids) => { const id = vids.map(ytId).find(Boolean); return i
 const resize = f => new Promise((ok, no) => { const i = new Image(); i.onload = () => { const c = document.createElement('canvas'), s = Math.min(i.width, i.height); c.width = c.height = 96;
   c.getContext('2d').drawImage(i, (i.width - s) / 2, (i.height - s) / 2, s, s, 0, 0, 96, 96); ok(c.toDataURL('image/jpeg', .75)); }; i.onerror = no; i.src = URL.createObjectURL(f); });
 
-function profileHTML(p) {
+function profileHTML(p, actions = '') { // actions: botones (Seguir, Mensaje, Reportar) dentro de la tarjeta
   const fr = FRAMES[p.profile?.frame] ? p.profile.frame : '';
   const links = Object.entries(p.profile?.links || {}).filter(([, v]) => /^https:\/\//.test(v))
     .map(([k, v]) => `<a class="soc soc-${esc(k)}" href="${esc(v)}" target="_blank" rel="noopener nofollow" title="${esc(socials[k] || k)}">${socIcon(k)}<span>${esc(socials[k] || k)}</span></a>`).join('');
@@ -531,8 +529,8 @@ function profileHTML(p) {
   const sec = (title, list, card, empty) => `<h2>${title} <span class="pill">${list.length}</span></h2>${list.length ? `<div class="pgrid">${list.map(card).join('')}</div>` : `<div class="card empty">${empty}</div>`}`;
   return `<div class="card prof${fr ? ' fr fr-' + fr : ''}"><div class="av-wrap">${avatar(p, 1)}</div><div class="prof-info"><h1>${esc(p.name)}</h1>
     <p class="sub" style="margin:2px 0 8px">${p.rank ? `Top #${p.rank} · ` : ''}${p.points} puntos ${p.title ? `<span class="tag approved">${esc(p.title)}</span>` : ''} ${p.owner ? '<span class="tag pending">Owner</span>' : p.role === 'admin' ? '<span class="tag pending">Admin</span>' : ''}</p>
-    ${p.pid ? `<p class="sub" style="margin:0 0 8px">👥 ${p.followers} seguidores · ${p.following} siguiendo</p>` : ''}${p.profile?.bio ? `<p style="margin:0 0 8px;white-space:pre-wrap">${esc(p.profile.bio)}</p>` : ''}${links ? `<div class="socials">${links}</div>` : ''}</div></div>
-    <div class="card grid"><div class="stat"><span>Puntos por niveles</span><b>${p.levelPts}</b></div><div class="stat"><span>Puntos extra</span><b>${p.bonus}</b></div><div class="stat"><span>🌙 Lunas</span><b>${p.moons || 0}</b></div></div>
+    ${p.pid ? `<p class="sub" style="margin:0 0 8px">👥 ${p.followers} seguidores · ${p.following} siguiendo</p>` : ''}${p.profile?.bio ? `<p style="margin:0 0 8px;white-space:pre-wrap">${esc(p.profile.bio)}</p>` : ''}${links ? `<div class="socials">${links}</div>` : ''}${actions}</div></div>
+    <div class="card grid"><div class="stat"><span>Puntos</span><b>${p.points}</b></div><div class="stat"><span>Niveles</span><b>${p.levels.length + (p.plusLevels || []).length}</b></div><div class="stat"><span>🌙 Lunas</span><b>${p.moons || 0}</b></div></div>
     ${sec('Niveles completados', p.levels, lv, 'Todavía no ha completado ningún nivel de la lista.')}
     ${sec('Lista + completados', p.plusLevels || [], lv, 'Todavía no ha completado ningún nivel de la Lista +.')}
     ${p.progress.length ? sec('Progresos', p.progress, lv, '') : ''}
@@ -680,13 +678,11 @@ const views = {
   async player(name) {
     let p;
     try { p = await api('/players/' + enc(name)); } catch { return app.innerHTML = '<h1>Jugador no encontrado</h1><a href="#/leaderboard">Ver jugadores</a>'; }
-    app.innerHTML = `<a class="back" href="#/leaderboard">← Jugadores</a>` + profileHTML(p) + (me && norm(me.username) !== norm(p.name) ? `<p class="pacts">${p.pid ? `<button id="fw" class="${p.iFollow ? 'alt' : ''}" style="margin:0 8px 0 0">${p.iFollow ? 'Siguiendo ✓' : 'Seguir'}</button>` : ''}${p.pid ? `<a class="btn alt" href="#/messages/${enc('@' + p.name)}" style="margin:0 8px 0 0">✉ Enviar mensaje</a>` : ''}<a class="btn alt" href="#/support/${enc(p.name)}">⚑ Reportar a este usuario</a></p>` : '') + (me?.role !== 'admin' ? '' : `<h2>Administrar jugador</h2><form class="card" id="ap"><div class="grid">
-      <div><label>Puntos extra (pueden ser negativos)</label><input name="bonus" type="number" step="0.01" value="${p.bonus}"></div>
-      <div><label>Título o rango</label><input name="title" maxlength="30" value="${esc(p.title)}" placeholder="Ej: Moderador, Leyenda"></div></div><button>Guardar</button><div class="msg" id="am"></div></form>`);
+    app.innerHTML = `<a class="back" href="#/leaderboard">← Jugadores</a>` + profileHTML(p, me && norm(me.username) !== norm(p.name) ? `<p class="pacts">${p.pid ? `<button id="fw" class="${p.iFollow ? 'alt' : ''}" style="margin:0 8px 0 0">${p.iFollow ? 'Siguiendo ✓' : 'Seguir'}</button>` : ''}${p.pid ? `<a class="btn alt" href="#/messages/${enc('@' + p.name)}" style="margin:0 8px 0 0">✉ Enviar mensaje</a>` : ''}<a class="btn alt" href="#/support/${enc(p.name)}">⚑ Reportar</a></p>` : '') + (me?.role !== 'admin' ? '' : `<h2>Administrar jugador</h2><form class="card" id="ap"><label for="apt">Título o rango</label><input id="apt" name="title" maxlength="30" value="${esc(p.title)}" placeholder="Ej: Moderador, Leyenda"><button>Guardar</button><div class="msg" id="am"></div></form>`);
     $('#fw')?.addEventListener('click', async () => { try { await api('/follow/' + p.pid, 'POST', { on: !p.iFollow }); views.player(p.name); } catch (er) { alert(er.message); } });
     $('#ap')?.addEventListener('submit', async e => {
       e.preventDefault(); const f = e.target;
-      try { await api(`/players/${enc(p.name)}/admin`, 'PUT', { bonus: +f.bonus.value, title: f.title.value }); views.player(p.name); } catch (er) { $('#am').textContent = er.message; }
+      try { await api(`/players/${enc(p.name)}/admin`, 'PUT', { title: f.title.value }); views.player(p.name); } catch (er) { $('#am').textContent = er.message; }
     });
   },
   async submit() {

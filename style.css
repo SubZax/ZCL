@@ -594,3 +594,7 @@ label.frm:has(input:focus-visible){outline:2px solid var(--cyan);outline-offset:
   label.frm{min-width:0;flex:1 1 calc(25% - 8px);padding:6px 2px}
   .prof{flex-direction:column;align-items:flex-start}
 }
+@media(pointer:coarse){.pc-name{display:block;padding:6px 0;margin:-6px 0}}
+.prof .pacts{margin-top:12px}
+.prof .pacts .btn,.prof .pacts button{padding:7px 13px;font-size:.88rem}
+@media(max-width:640px){.prof .pacts{width:100%}.prof .pacts>*{flex:1 1 auto}}
