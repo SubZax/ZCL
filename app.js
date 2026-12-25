@@ -1308,7 +1308,7 @@ const views = {
           const r = await fetch(`${SB}/functions/v1/discord-bot?accion=registrar`, { method: 'POST', headers: { Authorization: `Bearer ${await token()}`, apikey: KEY } });
           const d = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(r.status === 404 ? 'No se encontró la función "discord-bot" en Supabase. Revisa que esté publicada con ese nombre.' : d.error || d.message || `Error ${r.status}`);
-          m.className = 'msg ok'; m.textContent = '¡Listo! El comando /enviar ya está registrado. Puede tardar unos minutos en aparecer en Discord.';
+          m.className = 'msg ok'; m.textContent = `¡Listo! /enviar ya está en: ${(d.servers || []).join(', ') || 'tu servidor'}. Recarga Discord (Ctrl+R) si no lo ves.${d.failed?.length ? ' No se pudo en: ' + d.failed.join(', ') + '.' : ''}`;
         } catch (er) { m.textContent = /fetch/i.test(er.message) ? 'No se pudo conectar con la función del bot. Revisa que esté publicada en Supabase.' : er.message; }
         b.disabled = false; return;
       }
