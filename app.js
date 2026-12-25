@@ -678,28 +678,70 @@ function showActiveNav() {
   const ra = a.getBoundingClientRect(), rn = n.getBoundingClientRect();
   n.scrollLeft += (ra.left - rn.left) - (rn.width - ra.width) / 2;
 }
+// Iconos del menú (dibujo propio)
+const NI = {
+  list: '<path d="M7 3h10v2h3v4a4 4 0 0 1-4 4h-.4A5 5 0 0 1 13 15.9V19h3v2H8v-2h3v-3.1A5 5 0 0 1 8.4 13H8a4 4 0 0 1-4-4V5h3zm-1 4v2a2 2 0 0 0 1 1.7V7zm12 0v3.7A2 2 0 0 0 19 9V7z"/>',
+  community: '<path d="M4 4h7v7H4zm9 0h7v7h-7zM4 13h7v7H4zm9 0h7v7h-7z"/>',
+  players: '<path d="M16 11a3 3 0 1 0-3-3 3 3 0 0 0 3 3zm-8 0a3 3 0 1 0-3-3 3 3 0 0 0 3 3zm0 2c-2.3 0-7 1.2-7 3.5V19h14v-2.5C15 14.2 10.3 13 8 13zm8 0c-.3 0-.6 0-1 .1a4.2 4.2 0 0 1 2 3.4V19h6v-2.5c0-2.3-4.7-3.5-7-3.5z"/>',
+  send: '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm5 11h-4v4h-2v-4H7v-2h4V7h2v4h4z"/>',
+  messages: '<path d="M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 4-8 5-8-5V6l8 5 8-5z"/>',
+  rules: '<path d="M6 2h11a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3zm0 15a1 1 0 0 0 0 2h11v-2zM8 6v2h8V6zm0 4v2h6v-2z"/>',
+  admin: '<path d="M12 2 4 5v6c0 5 3.4 9.7 8 11 4.6-1.3 8-6 8-11V5z"/>',
+  discord: '<path d="M5 3h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 4V5a2 2 0 0 1 1-2zm3 6a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm4 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm4 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z"/>',
+  more: '<path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h16v2H4z"/>'
+};
+const nic = (k, sz = 20) => `<svg viewBox="0 0 24 24" width="${sz}" height="${sz}" fill="currentColor" aria-hidden="true">${NI[k]}</svg>`;
 function nav() {
   const h = location.hash || '#/';
-  const l = [['#/', 'Lista'], ['#/community', 'Community levels'], ['#/leaderboard', 'Jugadores'], ['#/submit', 'Envíos'], ['#/messages', 'Mensajes'], ['#/rules', 'Reglas']];
-  if (me?.role === 'admin') l.push(['#/admin', 'Admin']);
+  const l = [['#/', 'Lista', 'list'], ['#/community', 'Community', 'community'], ['#/leaderboard', 'Jugadores', 'players'], ['#/submit', 'Envíos', 'send'], ['#/messages', 'Mensajes', 'messages'], ['#/rules', 'Reglas', 'rules']];
+  if (me?.role === 'admin') l.push(['#/admin', 'Admin', 'admin']);
   const cur = u => h === u || (u === '#/' && /^#\/(plus|level\/)/.test(h)) || (u === '#/leaderboard' && /^#\/(moons|player\/)/.test(h)) || (u === '#/messages' && /^#\/(messages|support)/.test(h));
-  $('#nav').innerHTML = l.map(([u, t]) => `<a href="${u}" class="${cur(u) ? 'on' : ''}"${cur(u) ? ' aria-current="page"' : ''}>${t}${u === '#/messages' && UNREAD.total ? ` <span class="cnt" aria-label="${UNREAD.total} sin leer">${UNREAD.total}</span>` : ''}</a>`).join('')
-    + `<a href="${DISCORD}" target="_blank" rel="noopener">Discord</a>`
-    + (me?.setup ? `<a href="#/setup" class="nav-user on">Crear perfil</a>` : me ? `<a href="#/account" class="nav-user${h === '#/account' ? ' on' : ''}"${h === '#/account' ? ' aria-current="page"' : ''}><svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z"/></svg>${esc(me.username)}</a>` : `<a href="#/login">Iniciar sesión</a>`);
+  const badge = u => u === '#/messages' && UNREAD.total ? ` <span class="cnt" aria-label="${UNREAD.total} sin leer">${UNREAD.total}</span>` : '';
+  const link = ([u, t, ic], cls = '') => `<a href="${u}" class="${[cls, cur(u) ? 'on' : ''].filter(Boolean).join(' ')}"${cur(u) ? ' aria-current="page"' : ''}>${nic(ic, 18)}<span>${t}</span>${badge(u)}</a>`;
+  const userLink = me?.setup ? `<a href="#/setup" class="nav-user on">${nic('user', 18)}<span>Crear perfil</span></a>`
+    : me ? `<a href="#/account" class="nav-user${h === '#/account' ? ' on' : ''}"${h === '#/account' ? ' aria-current="page"' : ''}>${me.avatar ? `<img class="nav-av" src="${esc(me.avatar)}" alt="">` : nic('user', 18)}<span>${esc(me.username)}</span></a>`
+    : `<a href="#/login" class="nav-login">${nic('user', 18)}<span>Iniciar sesión</span></a>`;
+  // Computadora: menú arriba
+  $('#nav').innerHTML = l.map(x => link(x)).join('') + userLink;
+  // Celular: barra inferior con lo más usado y "Más" para el resto
+  const main = [l[0], l[1], ['#/submit', 'Enviar', 'send'], l[2]];
+  const restOn = ['#/messages', '#/rules', '#/admin', '#/account', '#/login', '#/setup'].some(u => cur(u) || h === u);
+  const tb = $('#tabbar');
+  if (tb) tb.innerHTML = main.map(([u, t, ic]) => `<a href="${u}" class="${cur(u) ? 'on' : ''}${u === '#/submit' ? ' tb-send' : ''}"${cur(u) ? ' aria-current="page"' : ''}>${nic(ic, 22)}<span>${t}</span></a>`).join('')
+    + `<button type="button" id="morebtn" class="${restOn ? 'on' : ''}" aria-expanded="false" aria-controls="more">${nic('more', 22)}<span>Más</span>${UNREAD.total ? '<i class="tb-dot" aria-label="Mensajes sin leer"></i>' : ''}</button>`;
+  const mo = $('#more');
+  if (mo) mo.innerHTML = `<div class="more-sheet" role="dialog" aria-label="Más secciones"><p class="more-h">Más secciones</p>
+      ${(me?.setup ? [['#/setup', 'Crear perfil', 'user']] : me ? [['#/account', 'Mi perfil', 'user']] : [['#/login', 'Iniciar sesión', 'user']]).concat(l.slice(4)).map(x => link(x, 'more-i')).join('')}
+      <a class="more-i" href="${DISCORD}" target="_blank" rel="noopener">${nic('discord', 18)}<span>Servidor de Discord</span></a>
+      <button type="button" class="alt more-x" id="morex">Cerrar</button></div>`;
+  const fd = $('#footdc'); if (fd) fd.href = DISCORD;
   showActiveNav();
 }
+// Abrir y cerrar el menú "Más" del celular
+document.addEventListener('click', e => {
+  const mo = $('#more'), mb = $('#morebtn'); if (!mo || !mb) return;
+  const open = v => { mo.hidden = !v; mb.setAttribute('aria-expanded', String(v)); document.body.classList.toggle('more-open', v); if (v) mo.querySelector('a')?.focus(); };
+  if (e.target.closest('#morebtn')) return open(mo.hidden);
+  if (!mo.hidden && (e.target.closest('#morex') || e.target.closest('.more-i') || e.target === mo)) open(false);
+});
+document.addEventListener('keydown', e => { const mo = $('#more'); if (e.key === 'Escape' && mo && !mo.hidden) { mo.hidden = true; document.body.classList.remove('more-open'); $('#morebtn')?.setAttribute('aria-expanded', 'false'); $('#morebtn')?.focus(); } });
 
 let LT = 'login', LSENT = null, AT = 'review', AFLASH = '', AUNDO = null, CT = 'all', SUBT = 'rec', SUPT = 'rep', MSUB = 'chat', SUPPRE = '', MPOLL = 0, UNREAD = { mine: 0, team: 0, total: 0 }; // CT: pestaña de Community Levels (Todos / Likes / Favoritos) // pestaña activa y mensaje del panel de admin
 async function listPage(plus) {
   const all = levels.filter(l => !!l.plus === plus);
-  app.innerHTML = `<h1>${plus ? 'Lista +' : 'Community Demonlist'}</h1><p class="sub">${plus ? 'Easy, Medium y Hard Demons completados por la comunidad. Cada uno da lunas 🌙.' : 'Niveles completados por miembros del servidor'}</p>
-    ${switcher('Listas', [['#/', 'Lista'], ['#/plus', 'Lista +']], plus ? '#/plus' : '#/')}
+  const guide = !plus && opt('howto', '1') === '1' ? `<section class="howto card" aria-labelledby="howto-t"><div class="howto-top"><h2 id="howto-t">¿Cómo funciona?</h2><button type="button" class="ghostx" id="howx" aria-label="Ocultar esta guía">✕</button></div>
+      <ol class="howto-steps"><li><b>Juega</b> un nivel de la lista.</li><li><b>Envía</b> tu récord con vídeo desde la web o con <b>/enviar</b> en Discord.</li><li>Un admin lo <b>revisa</b> y ganas <b>puntos</b> (o lunas en la Lista +).</li></ol>
+      <div class="howto-acts"><a class="btn sm" href="#/submit">Enviar un récord</a><a class="btn alt sm" href="#/rules">Ver las reglas</a></div></section>` : '';
+  app.innerHTML = `<h1>${plus ? 'Lista +' : 'Community Demonlist'}</h1><p class="sub">${plus ? 'Easy, Medium y Hard Demons completados por la comunidad. Cada uno da lunas 🌙.' : 'Los demons completados por los miembros del servidor, ordenados por dificultad.'}</p>
+    ${guide}${switcher('Listas', [['#/', 'Lista'], ['#/plus', 'Lista +']], plus ? '#/plus' : '#/')}
     <div class="toolbar"><input id="q" type="search" placeholder="Buscar nivel o creador" aria-label="Buscar nivel" autocomplete="off"></div><div id="rows" class="rows"></div>`;
   const draw = () => {
     const q = norm($('#q').value), R = all.filter(l => !q || norm(l.name).includes(q) || norm(l.creator).includes(q));
     $('#rows').innerHTML = R.map(lvRow).join('') || `<div class="card empty">${all.length ? 'No hay resultados.' : plus ? 'Todavía no hay niveles en la Lista +.' : 'Todavía no hay niveles en la lista.'}</div>`;
   };
   $('#q').oninput = draw; draw();
+  $('#howx')?.addEventListener('click', () => { setOpt('howto', '0'); app.querySelector('.howto')?.remove(); });
 }
 const views = {
   async list() { return listPage(false); },
@@ -775,11 +817,11 @@ const views = {
         <label for="vd">Vídeo de YouTube <small>(opcional)</small></label><input id="vd" name="vd" placeholder="https://youtube.com/..."><button>Enviar nivel</button></form>`,
       mine: () => `<div class="card">${mySubs(subs, lsubs)}<p class="hint" style="margin:10px 0 0">Puedes retirar un envío mientras siga pendiente.</p></div>`
     };
-    const tabs = [['rec', 'Récord'], ['recp', 'Récord Lista +'], ['lvl', 'Nivel'], ['mine', `Mis envíos${pend ? ` <span class="cnt" aria-label="${pend} pendientes">${pend}</span>` : ''}`]];
+    const tabs = [['rec', 'Récord de la Lista', 'Da puntos'], ['recp', 'Récord de la Lista +', 'Da lunas 🌙'], ['lvl', 'Nivel tuyo', 'Para Community Levels'], ['mine', `Mis envíos${pend ? ` <span class="cnt" aria-label="${pend} pendientes">${pend}</span>` : ''}`, 'Ver o retirar']];
     const draw = () => {
-      app.innerHTML = `<h1>Envíos</h1><p class="sub">Envía tus récords y tus niveles a los admins.</p>
+      app.innerHTML = `<h1>Envíos</h1><p class="sub">Envía tus récords y tus niveles a los admins. También puedes usar <b>/enviar</b> en Discord.</p>
         ${ban ? `<div class="card warn" role="alert"><b>Estás baneado ${ban.ends_at ? 'hasta ' + fmt(ban.ends_at) : 'de forma permanente'}.</b><br>Razón: ${esc(ban.reason)}</div>` : ''}
-        <div class="tabs" role="group" aria-label="Tipo de envío">${tabs.map(([k, t]) => `<button type="button" class="alt${SUBT === k ? ' on' : ''}" aria-pressed="${SUBT === k}" data-t="${k}">${t}</button>`).join('')}</div>
+        <p class="step-l">¿Qué quieres enviar?</p><div class="choices" role="group" aria-label="Tipo de envío">${tabs.map(([k, t, d]) => `<button type="button" class="choice${SUBT === k ? ' on' : ''}" aria-pressed="${SUBT === k}" data-t="${k}"><b>${t}</b><small>${d}</small></button>`).join('')}</div>
         ${forms[SUBT]()}<div class="msg" id="m" role="status" aria-live="polite"></div>`;
       app.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { SUBT = b.dataset.t; SUBT === 'mine' ? views.submit() : draw(); }); // "Mis envíos" se recarga para estar al día
       const fm = $('#f');

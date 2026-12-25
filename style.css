@@ -653,3 +653,99 @@ html[data-theme="bright"] .tag.discord{color:#4752c4}
 .copyrow button{flex:none}
 .botcard #botreg{min-height:38px}
 @media(max-width:640px){.botcard #botreg{width:100%}}
+
+/* =====================================================================
+   Rediseño: más simple y legible
+   ===================================================================== */
+h1{background:none;-webkit-text-fill-color:currentColor;color:var(--text);font-weight:800;letter-spacing:-.015em}
+.sub{font-size:1rem;max-width:62ch}
+.bg-art::before{opacity:.09}
+.card{border-radius:16px}
+.row{border-radius:14px}
+
+/* Menú de arriba con iconos */
+#nav a{gap:7px;padding:8px 12px}
+#nav a svg{flex:none;opacity:.85}
+#nav a.on svg{opacity:1}
+#nav .nav-user,#nav .nav-login{margin-left:auto}
+#nav .nav-login{color:var(--ink);background:var(--accent)}
+#nav .nav-login:hover{background:var(--accent);color:var(--ink);filter:brightness(1.07)}
+.nav-av{width:22px;height:22px;border-radius:50%;object-fit:cover;flex:none}
+@media(min-width:900px){#mail{display:none}}  /* en computadora, Mensajes ya está en el menú */
+
+/* Barra inferior (celular) */
+#tabbar{display:none}
+#more[hidden]{display:none}
+@media(max-width:899px){
+  html{font-size:16px}
+  header{grid-template-columns:1fr auto;grid-template-areas:"brand tools";padding-bottom:8px}
+  #nav{display:none}
+  main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
+  #tabbar{display:grid;grid-template-columns:repeat(5,1fr);position:fixed;left:0;right:0;bottom:0;z-index:40;
+    padding:6px 4px calc(6px + env(safe-area-inset-bottom));background:var(--head);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border-top:1px solid var(--line)}
+  #tabbar a,#tabbar button{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:52px;margin:0;padding:4px 2px;
+    background:none;border:0;border-radius:12px;box-shadow:none;color:var(--dim);font:600 .72rem/1.1 Rubik,system-ui,sans-serif;text-decoration:none}
+  #tabbar a:hover,#tabbar button:hover{transform:none;filter:none;text-decoration:none}
+  #tabbar .on{color:var(--accent)}
+  html[data-theme="bright"] #tabbar .on{color:var(--accent-d)}
+  #tabbar .tb-send svg{width:30px;height:30px;color:var(--accent)}
+  #tabbar .tb-send{color:var(--text)}
+  .tb-dot{position:absolute;top:6px;right:calc(50% - 16px);width:9px;height:9px;border-radius:50%;background:var(--red);border:2px solid var(--panel)}
+  #more{position:fixed;inset:0;z-index:45;background:rgba(5,7,20,.6);display:flex;align-items:flex-end}
+  .more-sheet{width:100%;background:var(--panel);border-top:1px solid var(--line2);border-radius:20px 20px 0 0;padding:10px 12px calc(78px + env(safe-area-inset-bottom));box-shadow:var(--shadow)}
+  .more-h{margin:4px 8px 8px;color:var(--dim);font-size:.78rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em}
+  a.more-i{display:flex;align-items:center;gap:12px;min-height:50px;padding:10px 12px;border-radius:12px;color:var(--text);font-weight:500}
+  a.more-i:hover,a.more-i.on{background:var(--panel2);text-decoration:none}
+  a.more-i.on{box-shadow:inset 3px 0 0 var(--accent)}
+  a.more-i .cnt{margin-left:auto}
+  .more-x{width:100%;margin-top:8px}
+  body.more-open{overflow:hidden}
+  #secret{bottom:calc(64px + env(safe-area-inset-bottom))}
+  #toast{bottom:calc(80px + env(safe-area-inset-bottom))}
+  .foot{margin-bottom:calc(70px + env(safe-area-inset-bottom))}
+}
+@media(prefers-reduced-motion:no-preference){.more-sheet{animation:sube-hoja .2s ease-out}}
+@keyframes sube-hoja{from{transform:translateY(30px);opacity:.4}}
+
+/* Pie de página */
+.foot{max-width:1040px;margin:0 auto;padding:18px 16px 28px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;color:var(--dim);font-size:.85rem;border-top:1px solid var(--line)}
+.foot .btn{margin:0}
+
+/* Guía rápida del inicio */
+.howto{padding:16px 18px;margin-bottom:16px;border-color:rgba(255,196,46,.35);background:linear-gradient(135deg,rgba(255,196,46,.09),transparent 60%),var(--panel-a)}
+.howto-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.howto h2{margin:0;font-size:1.05rem}
+button.ghostx{margin:0;width:36px;height:36px;padding:0;border-radius:50%;background:transparent;border:1px solid var(--line);color:var(--dim);box-shadow:none}
+button.ghostx:hover{color:var(--text);background:var(--panel2);transform:none;filter:none}
+.howto-steps{list-style:none;counter-reset:paso;margin:12px 0;padding:0;display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.howto-steps li{counter-increment:paso;position:relative;padding:10px 12px 10px 48px;background:var(--field);border:1px solid var(--line);border-radius:12px;font-size:.92rem;line-height:1.4}
+.howto-steps li::before{content:counter(paso);position:absolute;left:12px;top:10px;width:26px;height:26px;border-radius:50%;background:var(--accent);color:var(--ink);font-weight:900;font-size:.85rem;display:flex;align-items:center;justify-content:center}
+.howto-acts{display:flex;gap:8px;flex-wrap:wrap}
+.howto-acts .btn{margin:0}
+@media(max-width:700px){.howto-steps{grid-template-columns:1fr}.howto-acts .btn{flex:1 1 auto}}
+
+/* Envíos: tarjetas para elegir qué enviar */
+.step-l{margin:0 0 8px;font-weight:600}
+.choices{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:14px}
+button.choice{margin:0;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:3px;min-height:64px;padding:10px 14px;text-align:left;
+  background:var(--panel-a);color:var(--text);border:1px solid var(--line);border-radius:14px;box-shadow:none;font-weight:400}
+button.choice b{font-weight:700;font-size:.95rem}
+button.choice small{color:var(--dim);font-size:.8rem}
+button.choice:hover{border-color:var(--line2);transform:none;filter:none}
+button.choice.on,button.choice.on:hover{border-color:var(--accent);background:linear-gradient(135deg,rgba(255,196,46,.14),transparent),var(--panel-a);box-shadow:0 0 0 1px var(--accent)}
+@media(max-width:700px){.choices{grid-template-columns:1fr 1fr}button.choice{min-height:60px;padding:9px 12px}}
+@media(max-width:899px){
+  #tabbar{z-index:50}
+  #tabbar .tb-send.on{color:var(--accent)}
+  html[data-theme="bright"] #tabbar .tb-send.on{color:var(--accent-d)}
+  .howto{padding:14px}
+  .howto-steps li{padding:9px 10px 9px 44px;font-size:.9rem}
+  .howto-steps li::before{left:10px;top:9px}
+}
+@media(max-width:899px){header{grid-template-columns:minmax(0,1fr) auto}.brand{min-width:0}}
+@media(max-width:440px){
+  .bname{display:flex;flex-direction:column;line-height:1.1;font-size:.72rem;min-width:0}
+  .bname b{font-size:1rem;white-space:nowrap}
+  .htools{gap:5px}
+  button.gear,button.bellbtn,a.mailbtn{width:34px;height:34px}
+}
