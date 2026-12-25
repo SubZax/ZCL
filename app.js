@@ -509,6 +509,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const ytId = u => (String(u).match(/(?:v=|youtu\.be\/|embed\/)([\w-]{11})/) || [])[1];
 const thumb = l => ytId(l.video) ? `style="background-image:url(https://img.youtube.com/vi/${ytId(l.video)}/mqdefault.jpg)"` : '';
 const status = { pending: 'Pendiente', approved: 'Aprobado', accepted: 'Aceptado', rejected: 'Rechazado' };
+const dcTag = x => x?.source === 'discord' ? ' <span class="tag discord" title="Enviado con el bot de Discord">Discord</span>' : '';
 const stTag = s => `<span class="tag ${s === 'accepted' ? 'approved' : s}">${status[s] || s}</span>`;
 const dcls = d => 'd-' + norm(d).split(' ')[0]; // color de la etiqueta según la dificultad
 // Fila de nivel (Lista y Lista +): puesto, miniatura, nombre y puntos/lunas
@@ -528,7 +529,7 @@ const mySubs = (subs, lsubs) => {
   const items = [...subs.map(s => ({ k: 'submissions', t: 'Récord', n: s.level_name, s })), ...lsubs.map(s => ({ k: 'lvsubs', t: 'Nivel', n: s.name, s }))]
     .sort((a, b) => String(b.s.created_at || '').localeCompare(String(a.s.created_at || '')));
   return items.length ? `<ul class="ilist">${items.map(({ k, t, n, s }) => `<li class="irow"><div class="irow-main"><span class="kind">${t}${s.plus ? ' · Lista +' : ''}</span>
-    <b>${esc(n)}</b>${s.percent && s.percent < 100 ? ` <span class="tag">${s.percent}%</span>` : ''} ${stTag(s.status)}
+    <b>${esc(n)}</b>${dcTag(s)}${s.percent && s.percent < 100 ? ` <span class="tag">${s.percent}%</span>` : ''} ${stTag(s.status)}
     ${s.mod_note ? `<small>Nota del moderador: ${esc(s.mod_note)}</small>` : ''}${s.created_at ? `<small>${fmt(s.created_at)}</small>` : ''}</div>
     ${s.status === 'pending' ? `<button class="sm ghost" data-wd="${k}/${s.id}" aria-label="Retirar ${t.toLowerCase()} ${esc(n)}">Retirar</button>` : ''}</li>`).join('')}</ul>`
     : '<p class="empty">Todavía no enviaste nada.</p>';
@@ -1221,11 +1222,11 @@ const views = {
       const o = l => `<option value="${l.id}"${pick && pick.id === l.id ? ' selected' : ''}>#${l.position} ${esc(l.name)}</option>`;
       return `<option value="">(no añadir a ninguna lista)</option><optgroup label="Lista">${main.map(o).join('')}</optgroup><optgroup label="Lista +">${plus.map(o).join('')}</optgroup>`;
     };
-    const recItem = s => `<article class="card it" data-s="${s.id}"><div class="it-h">${user(s.profiles?.username)} → <b>${esc(s.level_name)}</b> <span class="tag ${s.percent === 100 ? 'approved' : 'pending'}">${s.percent}%</span>${s.plus ? ' <span class="tag plus">Lista +</span>' : ''} <a href="${esc(s.video)}" target="_blank" rel="noopener nofollow">Ver vídeo</a></div>
+    const recItem = s => `<article class="card it" data-s="${s.id}"><div class="it-h">${user(s.profiles?.username)} → <b>${esc(s.level_name)}</b> <span class="tag ${s.percent === 100 ? 'approved' : 'pending'}">${s.percent}%</span>${s.plus ? ' <span class="tag plus">Lista +</span>' : ''}${dcTag(s)} <a href="${esc(s.video)}" target="_blank" rel="noopener nofollow">Ver vídeo</a></div>
       ${s.notes ? `<p class="it-n">Nota del jugador: ${esc(s.notes)}</p>` : ''}${s.mod_note ? `<p class="it-n">Tu nota: ${esc(s.mod_note)}</p>` : ''}
       <div class="it-f"><select data-lv aria-label="Nivel donde añadir el récord">${levelOpts(s)}</select>${note('Nota para el jugador (opcional)')}
       <button class="sm" data-act="accepted">Aceptar</button><button class="sm ghost" data-act="rejected">Rechazar</button><button class="sm alt" data-act="note">Enviar nota</button></div></article>`;
-    const lvlItem = l => `<article class="card it" data-l="${l.id}"><div class="it-h"><b>${esc(l.name)}</b> por ${esc(l.creator)} · ID ${esc(l.gd_id)} <span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span> enviado por ${user(l.profiles?.username)}${l.video ? ` <a href="${esc(l.video)}" target="_blank" rel="noopener nofollow">Ver vídeo</a>` : ''}</div>
+    const lvlItem = l => `<article class="card it" data-l="${l.id}"><div class="it-h"><b>${esc(l.name)}</b> por ${esc(l.creator)} · ID ${esc(l.gd_id)} <span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span> enviado por ${user(l.profiles?.username)}${dcTag(l)}${l.video ? ` <a href="${esc(l.video)}" target="_blank" rel="noopener nofollow">Ver vídeo</a>` : ''}</div>
       ${l.mod_note ? `<p class="it-n">Tu nota: ${esc(l.mod_note)}</p>` : ''}
       <div class="it-f">${note('Nota para el jugador (opcional)')}<button class="sm" data-act="accepted">Aceptar</button><button class="sm ghost" data-act="rejected">Rechazar</button><button class="sm alt" data-act="note">Enviar nota</button></div></article>`;
     const repItem = r => `<article class="card it" data-r="${r.id}"><div class="it-h"><b>${user(r.reported_name)}</b> <span class="tag pending">${esc(r.reason)}</span> reportado por ${user(r.profiles?.username)} · ${fmt(r.created_at)}</div>
@@ -1253,8 +1254,8 @@ const views = {
     const hsec = (title, list) => `${head(title, list.length)}${list.length ? `<ul class="ilist card">${list.join('')}</ul>` : empty('Nada por aquí todavía.')}`;
     const H2 = hist || { recs: [], lvls: [], reps: [], msgs: [], bans: [] };
     const histPanel = `<p class="hint">Lo último que revisaron los admins. <b>Revertir</b> lo devuelve a pendiente y deshace sus cambios (por ejemplo, quita de la lista el récord que se añadió al aceptarlo).</p>
-      ${hsec('Récords revisados', H2.recs.map(x => hrow('Récord', `${user(x.profiles?.username)} → <b>${esc(x.level_name)}</b> <span class="tag">${x.percent ?? 100}%</span>${x.plus ? ' <span class="tag plus">Lista +</span>' : ''} ${htag(x.status)}<small>${x.mod_note ? 'Nota: ' + esc(x.mod_note) : ''}${when(x)}</small>`, `/submissions/${x.id}/revert`)))}
-      ${hsec('Niveles revisados', H2.lvls.map(x => hrow('Nivel', `<b>${esc(x.name)}</b> por ${esc(x.creator)} · enviado por ${user(x.profiles?.username)} ${htag(x.status)}<small>${x.status === 'accepted' ? 'Está en Community Levels' : ''}${when(x)}</small>`, `/lvsubs/${x.id}/revert`)))}
+      ${hsec('Récords revisados', H2.recs.map(x => hrow('Récord', `${user(x.profiles?.username)} → <b>${esc(x.level_name)}</b>${dcTag(x)} <span class="tag">${x.percent ?? 100}%</span>${x.plus ? ' <span class="tag plus">Lista +</span>' : ''} ${htag(x.status)}<small>${x.mod_note ? 'Nota: ' + esc(x.mod_note) : ''}${when(x)}</small>`, `/submissions/${x.id}/revert`)))}
+      ${hsec('Niveles revisados', H2.lvls.map(x => hrow('Nivel', `<b>${esc(x.name)}</b>${dcTag(x)} por ${esc(x.creator)} · enviado por ${user(x.profiles?.username)} ${htag(x.status)}<small>${x.status === 'accepted' ? 'Está en Community Levels' : ''}${when(x)}</small>`, `/lvsubs/${x.id}/revert`)))}
       ${hsec('Reportes revisados', H2.reps.map(x => hrow('Reporte', `<b>${esc(x.reported_name)}</b> <span class="tag">${esc(x.reason)}</span> ${htag(x.status)}<small>de ${esc(x.profiles?.username)}${when(x)}</small>`, `/reports/${x.id}/revert`)))}
       ${hsec('Mensajes atendidos', H2.msgs.map(x => hrow('Mensaje', `<b>${esc(x.subject)}</b> de ${user(x.profiles?.username)} ${htag(x.status)}<small>${x.reply ? 'Respuesta: ' + esc(x.reply) : ''}${when(x)}</small>`, `/messages/${x.id}/revert`, 'Revertir', x.status === 'read' ? 'Vuelve a quedar sin leer' : 'Se reabre y se borra la respuesta')))}
       ${hsec('Baneos quitados', H2.bans.map(x => hrow('Baneo', `<b>${esc(x.profiles?.username)}</b> · ${esc(x.reason)}<small>${x.ends_at ? 'hasta ' + fmt(x.ends_at) : 'permanente'}${when(x)}</small>`, `/bans/${x.id}/restore`, 'Volver a banear', 'Restaura el baneo')))}`;
@@ -1268,7 +1269,12 @@ const views = {
       community: `${head('Añadir un nivel de la comunidad')}${fComm}`
     };
     const tabs = [['review', 'Revisión', pend.length + lpend.length], ['support', 'Soporte', rpend.length + minbox.length + (dmu.team || 0)], ['bans', 'Baneos'], ['list', 'Lista'], ['plus', 'Lista +'], ['community', 'Comunidad'], ['history', 'Historial']];
-    if (me.owner) { tabs.push(['admins', 'Admins']); P.admins = `${head('Administradores')}<form class="card af" id="ad" aria-label="Dar o quitar rango de admin">${fl('Nombre de perfil', '<input name="us" required>')}<button>Dar rango admin</button><button type="button" class="alt" id="adx">Quitar rango admin</button></form>`; }
+    if (me.owner) { tabs.push(['admins', 'Admins']); P.admins = `${head('Administradores')}<form class="card af" id="ad" aria-label="Dar o quitar rango de admin">${fl('Nombre de perfil', '<input name="us" required>')}<button>Dar rango admin</button><button type="button" class="alt" id="adx">Quitar rango admin</button></form>
+      ${head('Bot de Discord')}<div class="card botcard"><p class="hint" style="margin:0 0 10px">Con el bot, los jugadores envían récords y niveles desde Discord con <b>/enviar</b>. Llegan a <b>Revisión</b> con la etiqueta <span class="tag discord">Discord</span>.</p>
+        <label for="boturl">1. URL para Discord <small>(Developer Portal → General Information → Interactions Endpoint URL)</small></label>
+        <div class="copyrow"><input id="boturl" readonly value="${esc(SB)}/functions/v1/discord-bot"><button type="button" class="alt sm" id="botcopy">Copiar</button></div>
+        <p class="su-l" style="margin:14px 0 6px">2. Crear o actualizar los comandos en Discord</p>
+        <button type="button" class="sm" id="botreg">Registrar comandos del bot</button><div class="msg" id="botmsg" role="status" aria-live="polite"></div></div>`; }
     if (!tabs.some(t => t[0] === AT)) AT = 'review';
     const flashNow = AFLASH, undoNow = AUNDO; AFLASH = ''; AUNDO = null;
     app.innerHTML = `<div id="adm" class="adm"><h1>Panel de administración</h1><p class="sub">Revisa envíos, gestiona las listas y modera la comunidad.</p>
@@ -1295,6 +1301,17 @@ const views = {
       const b = e.target.closest('button'); if (!b) return;
       const box = b.closest('[data-s],[data-l],[data-r],[data-m]');
       if (b.dataset.at) return showTab(b.dataset.at);
+      if (b.id === 'botcopy') { const i = $('#boturl'); i.select(); try { await navigator.clipboard.writeText(i.value); b.textContent = '¡Copiado!'; } catch { document.execCommand?.('copy'); b.textContent = '¡Copiado!'; } setTimeout(() => { b.textContent = 'Copiar'; }, 1800); return; }
+      if (b.id === 'botreg') { // la función del bot comprueba que eres admin y registra /enviar en Discord
+        const m = $('#botmsg'); b.disabled = true; m.className = 'msg'; m.textContent = 'Registrando…';
+        try {
+          const r = await fetch(`${SB}/functions/v1/discord-bot?accion=registrar`, { method: 'POST', headers: { Authorization: `Bearer ${await token()}`, apikey: KEY } });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(r.status === 404 ? 'No se encontró la función "discord-bot" en Supabase. Revisa que esté publicada con ese nombre.' : d.error || d.message || `Error ${r.status}`);
+          m.className = 'msg ok'; m.textContent = '¡Listo! El comando /enviar ya está registrado. Puede tardar unos minutos en aparecer en Discord.';
+        } catch (er) { m.textContent = /fetch/i.test(er.message) ? 'No se pudo conectar con la función del bot. Revisa que esté publicada en Supabase.' : er.message; }
+        b.disabled = false; return;
+      }
       if (b.dataset.undo && undoNow) return run(() => api(undoNow.url, undoNow.method), 'Acción deshecha.');
       if (b.dataset.rv) { if (await confirmBox('¿Revertir esta acción?', 'Revertir')) run(() => api(b.dataset.rv, 'PUT'), 'Acción revertida.'); return; }
       if (b.dataset.act && box) {

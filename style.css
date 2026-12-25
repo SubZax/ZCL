@@ -644,3 +644,12 @@ tr.sep:hover td{background:var(--field)}
   .sent button{width:100%;margin:6px 0 0}
 }
 .sent p,.sent b{overflow-wrap:anywhere}
+
+/* ---------- Bot de Discord ---------- */
+.tag.discord{color:#8b95ff;border-color:currentColor}
+html[data-theme="bright"] .tag.discord{color:#4752c4}
+.copyrow{display:flex;gap:6px}
+.copyrow input{flex:1;min-width:0;font-size:.85rem;font-family:ui-monospace,Consolas,monospace}
+.copyrow button{flex:none}
+.botcard #botreg{min-height:38px}
+@media(max-width:640px){.botcard #botreg{width:100%}}
