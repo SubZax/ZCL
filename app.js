@@ -310,7 +310,7 @@ const H = {
     if (x.body.plus && !(await loadDB()).levels.some(l => l.plus && norm(l.name) === norm(level))) throw new Error('Ese nivel no está en la Lista +.');
     return created(await rest('submissions', { method: 'POST', headers: rep, body: { user_id: me.id, percent, ...(x.body.plus ? { plus: true } : {}), level_name: level, video: video.slice(0, 300), notes: String(x.body.notes || '').slice(0, 300) } }));
   },
-  'GET submissions': x => !me ? [] : x.id === 'pending' ? rest('submissions?select=*,profiles!user_id(username)&status=eq.pending&order=created_at.asc') : rest(`submissions?select=*&user_id=eq.${me.id}&order=created_at.desc&limit=30`),
+  'GET submissions': x => !me ? [] : x.id === 'pending' ? rest('submissions?select=*,profiles!user_id(username,avatar_url)&status=eq.pending&order=created_at.asc') : rest(`submissions?select=*&user_id=eq.${me.id}&order=created_at.desc&limit=30`),
   'PUT submissions': review('submissions', true),
   'DELETE submissions': withdraw('submissions', 'user_id', '&status=eq.pending', 'Ya no se puede retirar: un admin ya revisó este récord.'),
   'PUT submissions/revert': revertRecord,
@@ -324,7 +324,7 @@ const H = {
   },
   'GET lvsubs': x => x.id === 'accepted' ? rest('level_submissions?select=*,profiles!user_id(username)&status=eq.accepted&order=pinned_at.desc.nullslast,approved_at.desc&limit=200')
       .catch(() => rest('level_submissions?select=*,profiles!user_id(username)&status=eq.accepted&order=approved_at.desc&limit=200')) // por si aún no se ejecutó la migración 9
-    : !me ? [] : x.id === 'pending' ? rest('level_submissions?select=*,profiles!user_id(username)&status=eq.pending&order=created_at.asc')
+    : !me ? [] : x.id === 'pending' ? rest('level_submissions?select=*,profiles!user_id(username,avatar_url)&status=eq.pending&order=created_at.asc')
     : rest(`level_submissions?select=*&user_id=eq.${me.id}&order=created_at.desc&limit=20`),
   'PUT lvsubs': review('level_submissions', false),
   'PUT lvsubs/pin': A(x => rest(`level_submissions?id=eq.${+x.id}`, { method: 'PATCH', headers: min, body: { pinned_at: x.body.on ? new Date().toISOString() : null } })), // fijar / desfijar
@@ -727,7 +727,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('keydown', e => { const mo = $('#more'); if (e.key === 'Escape' && mo && !mo.hidden) { mo.hidden = true; document.body.classList.remove('more-open'); $('#morebtn')?.setAttribute('aria-expanded', 'false'); $('#morebtn')?.focus(); } });
 
-let LT = 'login', LSENT = null, AT = 'review', AFLASH = '', AUNDO = null, CT = 'all', SUBT = 'rec', SUPT = 'rep', MSUB = 'chat', SUPPRE = '', MPOLL = 0, UNREAD = { mine: 0, team: 0, total: 0 }; // CT: pestaña de Community Levels (Todos / Likes / Favoritos) // pestaña activa y mensaje del panel de admin
+let RF = 'all', LT = 'login', LSENT = null, AT = 'review', AFLASH = '', AUNDO = null, CT = 'all', SUBT = 'rec', SUPT = 'rep', MSUB = 'chat', SUPPRE = '', MPOLL = 0, UNREAD = { mine: 0, team: 0, total: 0 }; // CT: pestaña de Community Levels (Todos / Likes / Favoritos) // pestaña activa y mensaje del panel de admin
 async function listPage(plus) {
   const all = levels.filter(l => !!l.plus === plus);
   const guide = !plus && opt('howto', '1') === '1' ? `<section class="howto card" aria-labelledby="howto-t"><div class="howto-top"><h2 id="howto-t">¿Cómo funciona?</h2><button type="button" class="ghostx" id="howx" aria-label="Ocultar esta guía">✕</button></div>
@@ -1264,13 +1264,38 @@ const views = {
       const o = l => `<option value="${l.id}"${pick && pick.id === l.id ? ' selected' : ''}>#${l.position} ${esc(l.name)}</option>`;
       return `<option value="">(no añadir a ninguna lista)</option><optgroup label="Lista">${main.map(o).join('')}</optgroup><optgroup label="Lista +">${plus.map(o).join('')}</optgroup>`;
     };
-    const recItem = s => `<article class="card it" data-s="${s.id}"><div class="it-h">${user(s.profiles?.username)} → <b>${esc(s.level_name)}</b> <span class="tag ${s.percent === 100 ? 'approved' : 'pending'}">${s.percent}%</span>${s.plus ? ' <span class="tag plus">Lista +</span>' : ''}${dcTag(s)} <a href="${esc(s.video)}" target="_blank" rel="noopener nofollow">Ver vídeo</a></div>
-      ${s.notes ? `<p class="it-n">Nota del jugador: ${esc(s.notes)}</p>` : ''}${s.mod_note ? `<p class="it-n">Tu nota: ${esc(s.mod_note)}</p>` : ''}
-      <div class="it-f"><select data-lv aria-label="Nivel donde añadir el récord">${levelOpts(s)}</select>${note('Nota para el jugador (opcional)')}
-      <button class="sm" data-act="accepted">Aceptar</button><button class="sm ghost" data-act="rejected">Rechazar</button><button class="sm alt" data-act="note">Enviar nota</button></div></article>`;
-    const lvlItem = l => `<article class="card it" data-l="${l.id}"><div class="it-h"><b>${esc(l.name)}</b> por ${esc(l.creator)} · ID ${esc(l.gd_id)} <span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span> enviado por ${user(l.profiles?.username)}${dcTag(l)}${l.video ? ` <a href="${esc(l.video)}" target="_blank" rel="noopener nofollow">Ver vídeo</a>` : ''}</div>
-      ${l.mod_note ? `<p class="it-n">Tu nota: ${esc(l.mod_note)}</p>` : ''}
-      <div class="it-f">${note('Nota para el jugador (opcional)')}<button class="sm" data-act="accepted">Aceptar</button><button class="sm ghost" data-act="rejected">Rechazar</button><button class="sm alt" data-act="note">Enviar nota</button></div></article>`;
+    // ===== Revisión: tarjetas con miniatura del vídeo y filtros =====
+    const since = d => { const m = Math.max(1, Math.round((Date.now() - new Date(d)) / 6e4)); return m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} d`; };
+    const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+    const KIND = { main: ['🏆', 'Lista'], plus: ['🌙', 'Lista +'], lvl: ['🧩', 'Community'] };
+    const rvThumb = (video, kind, label, none) => { // miniatura: la de YouTube; si es otro sitio (Medal…), un recuadro con el nombre del sitio
+      const id = ytId(video), ok = /^https?:\/\//.test(video || ''), [ic, kn] = KIND[kind];
+      const inner = `<span class="rv-kind k-${kind}">${ic} ${kn}</span>${ok ? '<span class="rv-play" aria-hidden="true">▶</span>' : ''}${id ? '' : `<span class="rv-none">${ok ? `Ver vídeo<small>${esc(host(video))}</small>` : none}</span>`}`;
+      const st = id ? ` style="background-image:url(https://img.youtube.com/vi/${id}/mqdefault.jpg)"` : '';
+      return ok ? `<a class="rv-th${id ? '' : ' nov'}"${st} href="${esc(video)}" target="_blank" rel="noopener nofollow" aria-label="${label}">${inner}</a>` : `<div class="rv-th nov">${inner}</div>`;
+    };
+    const rvWho = x => { const u = x.profiles?.username || '?'; return `<div class="rv-who">${avatar({ name: u, avatar: x.profiles?.avatar_url || '' })}<span>${user(u)}<small> · ${since(x.created_at)}</small></span>${dcTag(x)}</div>`; };
+    const rvActs = (extra = '') => `<div class="rv-f">${extra}${note('Nota para el jugador (opcional)')}<div class="rv-btns"><button class="sm" data-act="accepted">✓ Aceptar</button><button class="sm ghost" data-act="rejected">✕ Rechazar</button><button class="sm alt" data-act="note">Enviar nota</button></div></div>`;
+    const recItem = s => { const k = s.plus ? 'plus' : 'main', done = s.percent === 100;
+      return `<article class="card rv" data-s="${s.id}" data-k="${k}" data-src="${s.source === 'discord' ? 'discord' : 'web'}">
+      ${rvThumb(s.video, k, `Ver el vídeo de ${esc(s.profiles?.username)} en ${esc(s.level_name)}`, 'Sin vídeo')}
+      <div class="rv-b">${rvWho(s)}<h3 class="rv-t">${esc(s.level_name)}</h3>
+        <div class="rv-tags"><span class="tag ${done ? 'approved' : 'pending'}">${done ? '✓ Completado · 100 %' : `Progreso · ${s.percent} %`}</span><span class="rv-what">Récord de la ${KIND[k][1]}</span></div>
+        ${s.notes ? `<p class="rv-q"><b>Nota del jugador:</b> ${esc(s.notes)}</p>` : ''}${s.mod_note ? `<p class="rv-q mine"><b>Tu nota:</b> ${esc(s.mod_note)}</p>` : ''}</div>
+      ${rvActs(`<label class="rv-lv"><span>Añadir a</span><select data-lv aria-label="Nivel donde añadir el récord">${levelOpts(s)}</select></label>`)}</article>`; };
+    const lvlItem = l => `<article class="card rv" data-l="${l.id}" data-k="lvl" data-src="${l.source === 'discord' ? 'discord' : 'web'}">
+      ${rvThumb(l.video, 'lvl', `Ver el vídeo showcase de ${esc(l.name)}`, 'Sin vídeo showcase')}
+      <div class="rv-b">${rvWho(l)}<h3 class="rv-t">${esc(l.name)}</h3>
+        <div class="rv-tags"><span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span><span class="rv-what">por ${esc(l.creator)} · ID ${esc(l.gd_id)}</span></div>
+        ${l.mod_note ? `<p class="rv-q mine"><b>Tu nota:</b> ${esc(l.mod_note)}</p>` : ''}</div>
+      ${rvActs()}</article>`;
+    const allPend = [...pend.map(s => ({ t: s.created_at, h: recItem(s) })), ...lpend.map(l => ({ t: l.created_at, h: lvlItem(l) }))].sort((a, b) => new Date(a.t) - new Date(b.t)); // los más antiguos primero
+    const nF = { all: pend.length + lpend.length, main: pend.filter(s => !s.plus).length, plus: pend.filter(s => s.plus).length, lvl: lpend.length, dc: [...pend, ...lpend].filter(x => x.source === 'discord').length };
+    const RFS = [['all', 'Todos'], ['main', '🏆 Lista'], ['plus', '🌙 Lista +'], ['lvl', '🧩 Community Levels'], ['dc', `${nic('discord', 14)} Desde Discord`]];
+    if (!RFS.some(f => f[0] === RF)) RF = 'all';
+    const reviewPanel = `<div class="rvbar"><h2 class="ah">Pendientes de revisar <span class="pill">${nF.all}</span></h2><p class="hint">Los más antiguos salen primero. Toca la miniatura para abrir el vídeo.</p>
+      <div class="rvf" role="group" aria-label="Filtrar envíos">${RFS.map(([k, t]) => `<button type="button" class="chip" data-rf="${k}" aria-pressed="${RF === k}">${t} <span class="n">${nF[k]}</span></button>`).join('')}</div></div>
+      <div class="rvlist">${allPend.map(x => x.h).join('')}</div><p class="empty" id="rvnone" hidden></p>`;
     const repItem = r => `<article class="card it" data-r="${r.id}"><div class="it-h"><b>${user(r.reported_name)}</b> <span class="tag pending">${esc(r.reason)}</span> reportado por ${user(r.profiles?.username)} · ${fmt(r.created_at)}</div>
       <p class="it-n" style="white-space:pre-wrap">${esc(r.details)}</p>${r.evidence ? `<a href="${esc(r.evidence)}" target="_blank" rel="noopener nofollow">Ver evidencia</a>` : ''}
       <div class="it-f">${note('Nota para quien reportó (opcional)', 'data-note', 500)}<button class="sm" data-ra="resolved">Resolver</button><button class="sm alt" data-ra="dismissed">Descartar</button></div></article>`;
@@ -1303,7 +1328,7 @@ const views = {
       ${hsec('Baneos quitados', H2.bans.map(x => hrow('Baneo', `<b>${esc(x.profiles?.username)}</b> · ${esc(x.reason)}<small>${x.ends_at ? 'hasta ' + fmt(x.ends_at) : 'permanente'}${when(x)}</small>`, `/bans/${x.id}/restore`, 'Volver a banear', 'Restaura el baneo')))}`;
     const P = {
       history: histPanel,
-      review: `${head('Récords pendientes', pend.length)}${pend.map(recItem).join('') || empty('No hay récords pendientes.')}${head('Niveles enviados pendientes', lpend.length)}${lpend.map(lvlItem).join('') || empty('No hay niveles pendientes.')}`,
+      review: reviewPanel,
       support: `<div class="card it dmcard"><span>✉ <b>Mensajes a los admins</b> · ${dmu.team ? `<span class="cnt">${dmu.team}</span> sin leer` : 'nada sin leer'}</span><a class="btn sm" href="#/messages">Abrir bandeja</a></div>${head('Reportes pendientes', rpend.length)}${rpend.map(repItem).join('') || empty('No hay reportes pendientes.')}${head('Mensajes de usuarios', minbox.length)}${minbox.map(msgItem).join('') || empty('No hay mensajes pendientes.')}`,
       bans: `${head('Baneos')}${fBan}${head('Baneos activos', bans.length)}<ul class="bans">${bans.map(b => `<li class="ban"><span><b>${esc(b.profiles?.username)}</b> · ${b.ends_at ? 'hasta ' + fmt(b.ends_at) : 'permanente'} · ${esc(b.reason)}</span><button class="sm alt" data-unban="${b.id}" aria-label="Quitar baneo a ${esc(b.profiles?.username)}">Quitar baneo</button></li>`).join('')}</ul>${bans.length ? '' : empty('No hay baneos activos.')}`,
       list: `<div class="two"><section>${head('Añadir un nivel a la Lista')}${fLevel}</section><section>${head('Añadir jugador a un nivel')}${fPlayer('pl', main, 'Añadir jugador a un nivel de la Lista')}</section></div>${manage('m-list', 'Gestionar lista', main)}`,
@@ -1325,6 +1350,13 @@ const views = {
       ${tabs.map(([k]) => `<div role="tabpanel" id="p-${k}" aria-labelledby="t-${k}" tabindex="0"${AT === k ? '' : ' hidden'}>${P[k]}</div>`).join('')}</div>`;
 
     const adm = $('#adm');
+    const applyRF = () => { // muestra solo los envíos del filtro elegido (sin recargar, así no se pierden las notas escritas)
+      let n = 0;
+      adm.querySelectorAll('.rvlist .rv').forEach(c => { const on = RF === 'all' || (RF === 'dc' ? c.dataset.src === 'discord' : c.dataset.k === RF); c.hidden = !on; n += on; });
+      adm.querySelectorAll('[data-rf]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.rf === RF)));
+      const e = $('#rvnone'); if (e) { e.hidden = n > 0; e.textContent = RF === 'all' ? 'No hay envíos pendientes. ¡Todo al día!' : 'No hay envíos pendientes con este filtro.'; }
+    };
+    applyRF();
     const flash = (t, ok) => { const el = $('#admsg'); el.className = 'msg' + (ok ? ' ok' : ''); el.textContent = t; };
     const run = async (fn, ok, undo) => { // ejecuta una acción, recarga el panel y avisa del resultado (con "Deshacer" si se puede)
       try { const r = await fn(); AFLASH = ok || 'Hecho.'; AUNDO = undo ? undo(r) : null; const y = scrollY; levels = await api('/levels'); await views.admin(); scrollTo(0, y); } catch (er) { flash(er.message); }
@@ -1343,6 +1375,7 @@ const views = {
       const b = e.target.closest('button'); if (!b) return;
       const box = b.closest('[data-s],[data-l],[data-r],[data-m]');
       if (b.dataset.at) return showTab(b.dataset.at);
+      if (b.dataset.rf) { RF = b.dataset.rf; return applyRF(); }
       if (b.id === 'botcopy') { const i = $('#boturl'); i.select(); try { await navigator.clipboard.writeText(i.value); b.textContent = '¡Copiado!'; } catch { document.execCommand?.('copy'); b.textContent = '¡Copiado!'; } setTimeout(() => { b.textContent = 'Copiar'; }, 1800); return; }
       if (b.id === 'botreg') { // la función del bot comprueba que eres admin y registra /enviar en Discord
         const m = $('#botmsg'); b.disabled = true; m.className = 'msg'; m.textContent = 'Registrando…';

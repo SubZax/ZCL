@@ -749,3 +749,54 @@ button.choice.on,button.choice.on:hover{border-color:var(--accent);background:li
   .htools{gap:5px}
   button.gear,button.bellbtn,a.mailbtn{width:34px;height:34px}
 }
+
+/* ===== Revisión de envíos: filtros y tarjetas con miniatura ===== */
+.rvbar .hint{margin:-4px 0 10px}
+.rvf{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+.rvf .chip{margin:0;display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:6px 14px;border-radius:99px;background:var(--panel2);color:var(--text);border:1px solid var(--line);box-shadow:none;font-weight:500;font-size:.9rem}
+.rvf .chip:hover{border-color:var(--accent);transform:none;box-shadow:none}
+.rvf .chip[aria-pressed=true]{background:var(--accent);color:var(--ink);border-color:var(--accent);font-weight:600}
+.rvf .chip .n{min-width:22px;padding:0 6px;border-radius:99px;background:rgba(0,0,0,.25);font-size:.78rem;line-height:1.6;text-align:center}
+.rvf .chip[aria-pressed=true] .n{background:rgba(0,0,0,.15)}
+.rvf .chip svg{flex:none}
+.rvlist{display:flex;flex-direction:column;gap:12px}
+.card.rv{display:grid;grid-template-columns:220px minmax(0,1fr);grid-template-areas:"th b" "th f";gap:6px 16px;padding:12px;margin:0;align-items:start}
+.card.rv[hidden]{display:none}
+.rv-th{grid-area:th;position:relative;display:block;aspect-ratio:16/9;border-radius:var(--r-sm);overflow:hidden;background:#1b1f45 center/cover no-repeat;border:1px solid var(--line);text-decoration:none}
+.rv-th.nov{background:linear-gradient(135deg,var(--panel2),var(--field))}
+a.rv-th:hover .rv-play{transform:translate(-50%,-50%) scale(1.08);background:var(--accent);color:var(--ink)}
+.rv-kind{position:absolute;left:6px;top:6px;padding:2px 8px;border-radius:99px;font-size:.72rem;font-weight:600;color:#fff;background:rgba(10,12,30,.78);border:1px solid rgba(255,255,255,.18);z-index:1}
+.rv-kind.k-main{color:#ffd76a}.rv-kind.k-plus{color:#d9c4ff}.rv-kind.k-lvl{color:#8fe9ff}
+.rv-play{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center;padding-left:3px;background:rgba(10,12,30,.72);color:#fff;font-size:1.05rem;transition:transform .15s,background .15s;border:2px solid rgba(255,255,255,.85)}
+.rv-th.nov .rv-play{top:42%}
+.rv-none{position:absolute;left:0;right:0;bottom:8px;text-align:center;font-size:.8rem;font-weight:600;color:var(--dim);display:flex;flex-direction:column;align-items:center}
+.rv-th.nov:not(a) .rv-none{top:50%;bottom:auto;transform:translateY(-30%)}
+.rv-none small{font-weight:400;opacity:.85}
+.rv-b{grid-area:b;min-width:0}
+.rv-who{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:.9rem}
+.rv-who .av{width:26px;height:26px;font-size:.8rem}
+.rv-who small{color:var(--dim)}
+.rv-t{margin:4px 0 6px;font-size:1.15rem;line-height:1.25;overflow-wrap:anywhere}
+.rv-tags{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
+.rv-tags .tag{font-size:.78rem;padding:2px 10px}
+.rv-what{color:var(--dim);font-size:.85rem}
+.rv-q{margin:8px 0 0;padding:6px 10px;border-left:3px solid var(--cyan);background:var(--field);border-radius:0 var(--r-sm) var(--r-sm) 0;font-size:.88rem;color:var(--text);overflow-wrap:anywhere}
+.rv-q.mine{border-left-color:var(--accent)}
+.rv-q b{color:var(--dim);font-weight:500}
+.rv-f{grid-area:f;display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:4px}
+.rv-lv{display:flex;align-items:center;gap:6px;flex:1 1 220px;min-width:0;margin:0}
+.rv-lv span{font-size:.8rem;color:var(--dim);white-space:nowrap}
+.rv-f select,.rv-f input{flex:1 1 180px;width:auto;min-width:0;padding:7px 10px;margin:0}
+.rv-btns{display:flex;gap:6px;flex:1 1 100%}
+.rv-btns button{margin:0;flex:0 1 auto;min-height:36px}
+@media (max-width:699px){
+  .card.rv{grid-template-columns:minmax(0,1fr);grid-template-areas:"th" "b" "f";gap:10px}
+  .rv-th{width:100%}
+  .rv-lv{flex:1 1 100%}
+  .rv-f input{flex:1 1 100%}
+  .rv-btns button{flex:1 1 0;min-height:42px}
+  .rvf{gap:6px}
+  .rvf .chip{padding:6px 11px;font-size:.85rem;min-height:40px}
+}
+.rv-who a{display:inline-block;padding:7px 0;min-width:32px;font-weight:600}
+@media (max-width:699px){.rv-th{aspect-ratio:2/1}}
