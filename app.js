@@ -16,6 +16,7 @@ const DIFFS = ['Auto', 'Easy', 'Normal', 'Hard', 'Harder', 'Insane', 'Easy Demon
 // Lunas que da cada nivel de la Lista + al completarlo al 100% (se pueden cambiar)
 const MOONS = { 'Easy Demon': 1, 'Medium Demon': 2, 'Hard Demon': 3 };
 const PLUS_DIFFS = ['Easy Demon', 'Medium Demon', 'Hard Demon']; // dificultades que admite la Lista +
+const DEMONS = DIFFS.slice(6); // las sugerencias para las listas solo admiten demons (Easy Demon → Extreme Demon)
 const REASONS = ['Hacks o cheats', 'Récord falso', 'Spam o flood', 'Insultos o acoso', 'Suplantación de identidad', 'Otro'];
 const YT = /^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//;
 const norm = x => String(x ?? '').trim().toLowerCase();
@@ -26,6 +27,9 @@ const enc = encodeURIComponent;
 const fmt = d => new Date(d).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' });
 const friendly = e => {
   const m = String(e.message || '');
+  if (m.startsWith('SCOOLDOWN:')) return `Solo puedes enviar 1 sugerencia cada 30 minutos. Espera ${Math.ceil(+m.split(':')[1] / 60)} min.`;
+  if (m.startsWith('INLIST|')) return `Ese nivel ya está en la ${m.slice(7)}.`;
+  if (m.startsWith('DUPSUG')) return 'Ya sugeriste este nivel y sigue pendiente de revisión.';
   if (m.startsWith('COOLDOWN:')) return `Solo puedes enviar 1 nivel cada 2 horas. Espera ${Math.ceil(+m.split(':')[1] / 60)} min.`;
   if (m.startsWith('BANNED|')) { const [, u, ...r] = m.split('|'); return `Estás baneado ${u ? 'hasta ' + fmt(u) : 'de forma permanente'}. Razón: ${r.join('|')}`; }
   if (m.startsWith('NAME|')) return m.slice(5);
@@ -337,6 +341,22 @@ const H = {
   },
   'DELETE lvsubs': withdraw('level_submissions', 'user_id', '&status=eq.pending', 'Ya no se puede retirar: un admin ya revisó este nivel.'), // los admins pueden quitar cualquiera
   'PUT lvsubs/revert': revertSimple('level_submissions', 'Este nivel ya está pendiente.', st => st === 'pending' ? null : { status: 'pending', reviewed_by: null, approved_at: null, pinned_at: null }),
+  // --- Sugerencias de niveles para la Lista y la Lista + ---
+  'POST suggest': async x => {
+    need(); const b = x.body, name = String(b.name || '').trim().slice(0, 60), creator = String(b.creator || '').trim().slice(0, 60), gd = String(b.gdId || '').trim(), video = String(b.video || '').trim();
+    if (!name || !creator) throw new Error('Escribe el nombre y el creador del nivel.');
+    if (!/^\d{1,12}$/.test(gd)) throw new Error('El ID del nivel debe ser numérico.');
+    if (!/^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//.test(video)) throw new Error('Añade el showcase: un enlace de YouTube.');
+    if (!DEMONS.includes(b.difficulty)) throw new Error('La dificultad debe estar entre Easy Demon y Extreme Demon.');
+    if (!b.main && !b.plus) throw new Error('Elige al menos una lista: Lista o Lista +.');
+    if (b.plus && !PLUS_DIFFS.includes(b.difficulty)) throw new Error('La Lista + solo admite Easy, Medium y Hard Demons.');
+    return created(await rest('level_suggestions', { method: 'POST', headers: rep, body: { user_id: me.id, name, creator, gd_id: gd, video: video.slice(0, 300), difficulty: b.difficulty, to_main: !!b.main, to_plus: !!b.plus } }));
+  },
+  'GET suggest': x => !me ? [] : (x.id === 'pending' ? rest('level_suggestions?select=*,profiles!user_id(username,avatar_url)&status=eq.pending&order=created_at.asc')
+    : rest(`level_suggestions?select=*&user_id=eq.${me.id}&order=created_at.desc&limit=20`)).catch(() => []), // [] si aún no se ejecutó la migración 17
+  'PUT suggest': review('level_suggestions', false),
+  'DELETE suggest': withdraw('level_suggestions', 'user_id', '&status=eq.pending', 'Ya no se puede retirar: un admin ya revisó esta sugerencia.'),
+  'PUT suggest/revert': revertSimple('level_suggestions', 'Esta sugerencia ya está pendiente.', st => st === 'pending' ? null : { status: 'pending', reviewed_by: null }),
   // --- Notificaciones y baneos ---
   'GET notifications': () => me ? rest('notifications?select=*&order=created_at.desc&limit=30') : [],
   'PUT notifications': () => rest(`notifications?user_id=eq.${me.id}&is_read=eq.false`, { method: 'PATCH', headers: min, body: { is_read: true } }),
@@ -351,9 +371,10 @@ const H = {
   'PUT bans': A(x => rest(`bans?id=eq.${x.id}`, { method: 'PATCH', headers: min, body: { lifted_at: new Date().toISOString() } })),
   'PUT bans/restore': A(x => rest(`bans?id=eq.${+x.id}`, { method: 'PATCH', headers: min, body: { lifted_at: null } })), // deshace "Quitar baneo"
   'GET history': A(async () => { // lo último que revisaron los admins, para poder revertirlo
-    const [recs, lvls, reps, msgs, bans] = await Promise.all([hist('submissions', 'status=in.(accepted,rejected)'), hist('level_submissions', 'status=in.(accepted,rejected)'),
-      hist('reports', 'status=in.(resolved,dismissed)'), hist('messages', 'status=in.(read,closed)'), hist('bans', 'lifted_at=not.is.null', 'lifted_at.desc')]);
-    return { recs, lvls, reps, msgs, bans };
+    const [recs, lvls, reps, msgs, bans, sugs] = await Promise.all([hist('submissions', 'status=in.(accepted,rejected)'), hist('level_submissions', 'status=in.(accepted,rejected)'),
+      hist('reports', 'status=in.(resolved,dismissed)'), hist('messages', 'status=in.(read,closed)'), hist('bans', 'lifted_at=not.is.null', 'lifted_at.desc'),
+      hist('level_suggestions', 'status=in.(accepted,rejected)').catch(() => [])]);
+    return { recs, lvls, reps, msgs, bans, sugs };
   }),
   'PUT admins': async x => { await rest('rpc/set_admin', { method: 'POST', body: { p_username: x.body.username, p_make: !!x.body.make } }); inv(); return { ok: true }; },
   // --- Lista de demons (admins) ---
@@ -525,11 +546,12 @@ function toast(text, ok) {
   clearTimeout(toast.k); toast.k = setTimeout(() => { t.hidden = true; }, 3500);
 }
 // Lista de "Mis envíos" con botón para retirar los pendientes
-const mySubs = (subs, lsubs) => {
-  const items = [...subs.map(s => ({ k: 'submissions', t: 'Récord', n: s.level_name, s })), ...lsubs.map(s => ({ k: 'lvsubs', t: 'Nivel', n: s.name, s }))]
+const sugTo = s => [s.to_main && 'Lista', s.to_plus && 'Lista +'].filter(Boolean).join(' y '); // a qué lista(s) va una sugerencia
+const mySubs = (subs, lsubs, sugs = []) => {
+  const items = [...subs.map(s => ({ k: 'submissions', t: 'Récord', n: s.level_name, s })), ...lsubs.map(s => ({ k: 'lvsubs', t: 'Nivel', n: s.name, s })), ...sugs.map(s => ({ k: 'suggest', t: 'Sugerencia', n: s.name, s }))]
     .sort((a, b) => String(b.s.created_at || '').localeCompare(String(a.s.created_at || '')));
-  return items.length ? `<ul class="ilist">${items.map(({ k, t, n, s }) => `<li class="irow"><div class="irow-main"><span class="kind">${t}${s.plus ? ' · Lista +' : ''}</span>
-    <b>${esc(n)}</b>${dcTag(s)}${s.percent && s.percent < 100 ? ` <span class="tag prog">${s.percent}%</span>` : ''} ${stTag(s.status)}
+  return items.length ? `<ul class="ilist">${items.map(({ k, t, n, s }) => `<li class="irow"><div class="irow-main"><span class="kind">${t}${s.plus ? ' · Lista +' : ''}${k === 'suggest' ? ' · para ' + sugTo(s) : ''}</span>
+    <b>${esc(n)}</b>${dcTag(s)}${s.percent && s.percent < 100 ? ` <span class="tag prog">${s.percent}%</span>` : ''}${k === 'suggest' ? ` <span class="tag ${dcls(s.difficulty)}">${esc(s.difficulty)}</span>` : ''} ${stTag(s.status)}
     ${s.mod_note ? `<small>Nota del moderador: ${esc(s.mod_note)}</small>` : ''}${s.created_at ? `<small>${fmt(s.created_at)}</small>` : ''}</div>
     ${s.status === 'pending' ? `<button class="sm ghost" data-wd="${k}/${s.id}" aria-label="Retirar ${t.toLowerCase()} ${esc(n)}">Retirar</button>` : ''}</li>`).join('')}</ul>`
     : '<p class="empty">Todavía no enviaste nada.</p>';
@@ -798,9 +820,9 @@ const views = {
   },
   async submit() {
     if (!me) return app.innerHTML = '<h1>Envíos</h1><p class="sub">Necesitas iniciar sesión para enviar récords y niveles.</p><a class="btn" href="#/login">Iniciar sesión</a>';
-    const [bans, subs, lsubs] = await Promise.all([api('/bans/mine'), api('/submissions/mine'), api('/lvsubs/mine')]);
+    const [bans, subs, lsubs, sugs] = await Promise.all([api('/bans/mine'), api('/submissions/mine'), api('/lvsubs/mine'), api('/suggest/mine')]);
     const ban = bans.find(b => !b.ends_at || new Date(b.ends_at) > new Date());
-    const mainLv = levels.filter(l => !l.plus), plusLv = levels.filter(l => l.plus), pend = [...subs, ...lsubs].filter(x => x.status === 'pending').length;
+    const mainLv = levels.filter(l => !l.plus), plusLv = levels.filter(l => l.plus), pend = [...subs, ...lsubs, ...sugs].filter(x => x.status === 'pending').length;
     const recFields = `<div class="grid"><div><label for="vd">Enlace del vídeo</label><input id="vd" name="vd" type="url" placeholder="https://youtube.com/..." required></div>
       <div><label for="pc">Porcentaje <small>(100 = completado; progresos desde 61)</small></label><input id="pc" name="pc" type="number" min="61" max="100" value="100" required></div></div>
       <p class="hint">Recuerda: Cheat Indicator activado, audio del micrófono y progresos superiores al 60 %. <a href="#/rules">Ver reglas</a></p>
@@ -815,9 +837,18 @@ const views = {
         <div><label for="gd">ID del nivel</label><input id="gd" name="gd" inputmode="numeric" pattern="[0-9]{1,12}" required></div>
         <div><label for="df">Dificultad</label><select id="df" name="df">${DIFFS.map(d => `<option>${d}</option>`).join('')}</select></div></div>
         <label for="vd">Vídeo de YouTube <small>(opcional)</small></label><input id="vd" name="vd" placeholder="https://youtube.com/..."><button>Enviar nivel</button></form>`,
-      mine: () => `<div class="card">${mySubs(subs, lsubs)}<p class="hint" style="margin:10px 0 0">Puedes retirar un envío mientras siga pendiente.</p></div>`
+      sug: () => `<form class="card" id="f"><div class="card warn sugwarn" role="note"><b>⚠️ NO envíes niveles imposibles</b>, en caso de hacerlo tu sugerencia será rechazada inmediatamente.</div>
+        <p class="hint">Sugiere un nivel que todavía no esté en la Lista o en la Lista +. Solo demons: de <b>Easy Demon</b> a <b>Extreme Demon</b>. Puedes enviar 1 sugerencia cada 30 minutos.</p><div class="grid">
+        <div><label for="nm">Nombre del nivel</label><input id="nm" name="nm" maxlength="60" required></div><div><label for="cr">Creador</label><input id="cr" name="cr" maxlength="60" required></div>
+        <div><label for="gd">ID del nivel</label><input id="gd" name="gd" inputmode="numeric" pattern="[0-9]{1,12}" required></div>
+        <div><label for="df">Dificultad</label><select id="df" name="df">${DEMONS.map(d => `<option>${d}</option>`).join('')}</select></div></div>
+        <label for="vd">Showcase <small>(vídeo de YouTube)</small></label><input id="vd" name="vd" type="url" placeholder="https://youtube.com/..." required>
+        <fieldset class="sugto"><legend>¿Para qué lista lo sugieres? <small>(puedes marcar las dos)</small></legend>
+          <label class="ck"><input type="checkbox" name="tm" checked> 🏆 Lista</label><label class="ck"><input type="checkbox" name="tp"> 🌙 Lista +</label>
+          <small class="hint" id="tph">La Lista + solo admite Easy, Medium y Hard Demons.</small></fieldset><button>Enviar sugerencia</button></form>`,
+      mine: () => `<div class="card">${mySubs(subs, lsubs, sugs)}<p class="hint" style="margin:10px 0 0">Puedes retirar un envío mientras siga pendiente.</p></div>`
     };
-    const tabs = [['rec', 'Récord de la Lista', 'Da puntos'], ['recp', 'Récord de la Lista +', 'Da lunas 🌙'], ['lvl', 'Nivel tuyo', 'Para Community Levels'], ['mine', `Mis envíos${pend ? ` <span class="cnt" aria-label="${pend} pendientes">${pend}</span>` : ''}`, 'Ver o retirar']];
+    const tabs = [['rec', 'Récord de la Lista', 'Da puntos'], ['recp', 'Récord de la Lista +', 'Da lunas 🌙'], ['lvl', 'Nivel tuyo', 'Para Community Levels'], ['sug', 'Sugerir', 'Un nivel para las listas'], ['mine', `Mis envíos${pend ? ` <span class="cnt" aria-label="${pend} pendientes">${pend}</span>` : ''}`, 'Ver o retirar']];
     const draw = () => {
       app.innerHTML = `<h1>Envíos</h1><p class="sub">Envía tus récords y tus niveles a los admins. También puedes usar <b>/enviar</b> en Discord.</p>
         ${ban ? `<div class="card warn" role="alert"><b>Estás baneado ${ban.ends_at ? 'hasta ' + fmt(ban.ends_at) : 'de forma permanente'}.</b><br>Razón: ${esc(ban.reason)}</div>` : ''}
@@ -825,10 +856,15 @@ const views = {
         ${forms[SUBT]()}<div class="msg" id="m" role="status" aria-live="polite"></div>`;
       app.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { SUBT = b.dataset.t; SUBT === 'mine' ? views.submit() : draw(); }); // "Mis envíos" se recarga para estar al día
       const fm = $('#f');
+      if (fm && SUBT === 'sug') { // la casilla de la Lista + solo se puede marcar con Easy, Medium o Hard Demon
+        const syncPlus = () => { const ok = PLUS_DIFFS.includes(fm.df.value); fm.tp.disabled = !ok; if (!ok) fm.tp.checked = false; $('#tph').classList.toggle('bad', !ok); };
+        fm.df.onchange = syncPlus; syncPlus(); fm.addEventListener('reset', () => setTimeout(syncPlus));
+      }
       if (fm) fm.onsubmit = async e => {
-        e.preventDefault(); const f = e.target, btn = f.querySelector('button'), m = $('#m'), kind = SUBT === 'lvl' ? 'lvsubs' : 'submissions'; btn.disabled = true; m.className = 'msg'; m.textContent = '';
+        e.preventDefault(); const f = e.target, btn = f.querySelector('button:not([type=button])'), m = $('#m'), kind = { lvl: 'lvsubs', sug: 'suggest' }[SUBT] || 'submissions'; btn.disabled = true; m.className = 'msg'; m.textContent = '';
         try {
-          const r = SUBT === 'lvl' ? await api('/lvsubs', 'POST', { name: f.nm.value, creator: f.cr.value, gdId: f.gd.value, video: f.vd.value, difficulty: f.df.value })
+          const r = SUBT === 'sug' ? await api('/suggest', 'POST', { name: f.nm.value, creator: f.cr.value, gdId: f.gd.value, video: f.vd.value, difficulty: f.df.value, main: f.tm.checked, plus: f.tp.checked })
+            : SUBT === 'lvl' ? await api('/lvsubs', 'POST', { name: f.nm.value, creator: f.cr.value, gdId: f.gd.value, video: f.vd.value, difficulty: f.df.value })
             : await api('/submissions', 'POST', { level: f.lv.value, video: f.vd.value, percent: f.pc.value, notes: f.nt.value, plus: SUBT === 'recp' });
           f.reset(); m.className = 'msg ok';
           m.innerHTML = `Enviado. Un admin lo revisará y te avisaremos en las notificaciones.${r?.id ? ` <button type="button" class="sm alt" id="undo">Deshacer</button>` : ''}`;
@@ -1208,7 +1244,7 @@ const views = {
   },
   async account() {
     if (!me) return location.hash = '#/login';
-    const [p, subs, lsubs] = await Promise.all([api('/players/' + enc(me.username)), api('/submissions/mine'), api('/lvsubs/mine')]);
+    const [p, subs, lsubs, sugs] = await Promise.all([api('/players/' + enc(me.username)), api('/submissions/mine'), api('/lvsubs/mine'), api('/suggest/mine')]);
     const pr = p.profile || {};
     const byMail = me.provider === 'email';
     app.innerHTML = profileHTML(p) + `<h2>Editar perfil</h2>${byMail ? `<div class="card photo-card"><div id="avp" class="avp">${avatar({ name: me.username, avatar: me.avatar }, 1)}</div>
@@ -1219,7 +1255,7 @@ const views = {
       <label>Nota del perfil</label><textarea name="bio" rows="3" maxlength="300">${esc(pr.bio)}</textarea>
       <div class="grid">${Object.entries(socials).map(([k, n]) => `<div><label for="sl-${k}" class="soc-l soc-${k}">${socIcon(k)} ${n}</label><input id="sl-${k}" name="${k}" placeholder="https://..." value="${esc(pr.links?.[k])}"></div>`).join('')}</div>
       <button>Guardar perfil</button><div class="msg" id="pm2"></div></form>
-      <h2>Mis envíos</h2><div class="card">${mySubs(subs, lsubs)}</div>
+      <h2>Mis envíos</h2><div class="card">${mySubs(subs, lsubs, sugs)}</div>
       ${byMail ? `<h2>Cuenta</h2><div class="card acc-row"><div><b>Correo</b><br><span class="hint" style="margin:0">${esc(me.email)}</span></div><button type="button" class="alt sm" id="chpw">Cambiar contraseña</button></div><div class="msg" id="pwm" role="status"></div>` : ''}
       <button id="out" class="ghost">Cerrar sesión</button>`;
     $('#avf')?.addEventListener('change', async e => {
@@ -1250,7 +1286,7 @@ const views = {
   },
   async admin() {
     if (me?.role !== 'admin') return app.innerHTML = '<h1>Acceso denegado</h1>';
-    const [pend, lpend, bansAll, rpend, minbox, hist, dmu] = await Promise.all([api('/submissions/pending'), api('/lvsubs/pending'), api('/bans/active'), api('/reports/pending'), api('/messages/inbox'), api('/history').catch(() => null), api('/dms/unread').catch(() => ({ team: 0 }))]);
+    const [pend, lpend, spend, bansAll, rpend, minbox, hist, dmu] = await Promise.all([api('/submissions/pending'), api('/lvsubs/pending'), api('/suggest/pending'), api('/bans/active'), api('/reports/pending'), api('/messages/inbox'), api('/history').catch(() => null), api('/dms/unread').catch(() => ({ team: 0 }))]);
     const bans = bansAll.filter(b => !b.ends_at || new Date(b.ends_at) > new Date());
     const main = levels.filter(l => !l.plus), plus = levels.filter(l => l.plus);
     const opts = list => list.map(l => `<option value="${l.id}">#${l.position} ${esc(l.name)}</option>`).join('');
@@ -1267,7 +1303,7 @@ const views = {
     // ===== Revisión: tarjetas con miniatura del vídeo y filtros =====
     const since = d => { const m = Math.max(1, Math.round((Date.now() - new Date(d)) / 6e4)); return m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} d`; };
     const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
-    const KIND = { main: ['🏆', 'Lista'], plus: ['🌙', 'Lista +'], lvl: ['🧩', 'Community'] };
+    const KIND = { main: ['🏆', 'Lista'], plus: ['🌙', 'Lista +'], lvl: ['🧩', 'Community'], sug: ['💡', 'Sugerencia'] };
     const rvThumb = (video, kind, label, none) => { // miniatura: la de YouTube; si es otro sitio (Medal…), un recuadro con el nombre del sitio
       const id = ytId(video), ok = /^https?:\/\//.test(video || ''), [ic, kn] = KIND[kind];
       const inner = `<span class="rv-kind k-${kind}">${ic} ${kn}</span>${ok ? '<span class="rv-play" aria-hidden="true">▶</span>' : ''}${id ? '' : `<span class="rv-none">${ok ? `Ver vídeo<small>${esc(host(video))}</small>` : none}</span>`}`;
@@ -1289,9 +1325,16 @@ const views = {
         <div class="rv-tags"><span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span><span class="rv-what">por ${esc(l.creator)} · ID ${esc(l.gd_id)}</span></div>
         ${l.mod_note ? `<p class="rv-q mine"><b>Tu nota:</b> ${esc(l.mod_note)}</p>` : ''}</div>
       ${rvActs()}</article>`;
-    const allPend = [...pend.map(s => ({ t: s.created_at, h: recItem(s) })), ...lpend.map(l => ({ t: l.created_at, h: lvlItem(l) }))].sort((a, b) => new Date(a.t) - new Date(b.t)); // los más antiguos primero
-    const nF = { all: pend.length + lpend.length, main: pend.filter(s => !s.plus).length, plus: pend.filter(s => s.plus).length, lvl: lpend.length, dc: [...pend, ...lpend].filter(x => x.source === 'discord').length };
-    const RFS = [['all', 'Todos'], ['main', '🏆 Lista'], ['plus', '🌙 Lista +'], ['lvl', '🧩 Community Levels'], ['dc', `${nic('discord', 14)} Desde Discord`]];
+    const sugItem = g => `<article class="card rv" data-g="${g.id}" data-k="sug" data-src="${g.source === 'discord' ? 'discord' : 'web'}">
+      ${rvThumb(g.video, 'sug', `Ver el showcase de ${esc(g.name)}`, 'Sin showcase')}
+      <div class="rv-b">${rvWho(g)}<h3 class="rv-t">${esc(g.name)}</h3>
+        <div class="rv-tags"><span class="tag ${dcls(g.difficulty)}">${esc(g.difficulty)}</span><span class="rv-what">por ${esc(g.creator)} · ID ${esc(g.gd_id)}</span></div>
+        <p class="rv-to">Sugerido para: ${g.to_main ? '<span class="tag">🏆 Lista</span>' : ''}${g.to_plus ? '<span class="tag plus">Lista +</span>' : ''}</p>
+        ${g.mod_note ? `<p class="rv-q mine"><b>Tu nota:</b> ${esc(g.mod_note)}</p>` : ''}</div>
+      ${rvActs()}<div class="rv-fill"><span>¿Lo vas a añadir? Rellena el formulario con estos datos:</span>${g.to_main ? `<button type="button" class="sm alt" data-fill="list">🏆 Añadir a la Lista</button>` : ''}${g.to_plus ? `<button type="button" class="sm alt" data-fill="plus">🌙 Añadir a la Lista +</button>` : ''}</div></article>`;
+    const allPend = [...pend.map(s => ({ t: s.created_at, h: recItem(s) })), ...lpend.map(l => ({ t: l.created_at, h: lvlItem(l) })), ...spend.map(g => ({ t: g.created_at, h: sugItem(g) }))].sort((a, b) => new Date(a.t) - new Date(b.t)); // los más antiguos primero
+    const nF = { all: pend.length + lpend.length + spend.length, main: pend.filter(s => !s.plus).length, plus: pend.filter(s => s.plus).length, lvl: lpend.length, sug: spend.length, dc: [...pend, ...lpend, ...spend].filter(x => x.source === 'discord').length };
+    const RFS = [['all', 'Todos'], ['main', '🏆 Lista'], ['plus', '🌙 Lista +'], ['lvl', '🧩 Community Levels'], ['sug', '💡 Sugerencias'], ['dc', `${nic('discord', 14)} Desde Discord`]];
     if (!RFS.some(f => f[0] === RF)) RF = 'all';
     const reviewPanel = `<div class="rvbar"><h2 class="ah">Pendientes de revisar <span class="pill">${nF.all}</span></h2><p class="hint">Los más antiguos salen primero. Toca la miniatura para abrir el vídeo.</p>
       <div class="rvf" role="group" aria-label="Filtrar envíos">${RFS.map(([k, t]) => `<button type="button" class="chip" data-rf="${k}" aria-pressed="${RF === k}">${t} <span class="n">${nF[k]}</span></button>`).join('')}</div></div>
@@ -1319,10 +1362,11 @@ const views = {
     const when = x => x.reviewed_at || x.lifted_at ? ` · ${fmt(x.reviewed_at || x.lifted_at)}` : '';
     const hrow = (kind, main, url, label = 'Revertir', hint = 'Vuelve a quedar pendiente') => `<li class="irow"><div class="irow-main"><span class="kind">${kind}</span>${main}</div><button class="sm alt" data-rv="${url}" title="${hint}">${label}</button></li>`;
     const hsec = (title, list) => `${head(title, list.length)}${list.length ? `<ul class="ilist card">${list.join('')}</ul>` : empty('Nada por aquí todavía.')}`;
-    const H2 = hist || { recs: [], lvls: [], reps: [], msgs: [], bans: [] };
+    const H2 = { recs: [], lvls: [], reps: [], msgs: [], bans: [], sugs: [], ...(hist || {}) };
     const histPanel = `<p class="hint">Lo último que revisaron los admins. <b>Revertir</b> lo devuelve a pendiente y deshace sus cambios (por ejemplo, quita de la lista el récord que se añadió al aceptarlo).</p>
       ${hsec('Récords revisados', H2.recs.map(x => hrow('Récord', `${user(x.profiles?.username)} → <b>${esc(x.level_name)}</b>${dcTag(x)} <span class="tag ${(x.percent ?? 100) < 100 ? 'prog' : 'approved'}">${x.percent ?? 100}%</span>${x.plus ? ' <span class="tag plus">Lista +</span>' : ''} ${htag(x.status)}<small>${x.mod_note ? 'Nota: ' + esc(x.mod_note) : ''}${when(x)}</small>`, `/submissions/${x.id}/revert`)))}
       ${hsec('Niveles revisados', H2.lvls.map(x => hrow('Nivel', `<b>${esc(x.name)}</b>${dcTag(x)} por ${esc(x.creator)} · enviado por ${user(x.profiles?.username)} ${htag(x.status)}<small>${x.status === 'accepted' ? 'Está en Community Levels' : ''}${when(x)}</small>`, `/lvsubs/${x.id}/revert`)))}
+      ${hsec('Sugerencias revisadas', H2.sugs.map(x => hrow('Sugerencia', `<b>${esc(x.name)}</b> <span class="tag ${dcls(x.difficulty)}">${esc(x.difficulty)}</span> para ${sugTo(x)} · de ${user(x.profiles?.username)} ${htag(x.status)}<small>${when(x).replace(/^ · /, '')}</small>`, `/suggest/${x.id}/revert`)))}
       ${hsec('Reportes revisados', H2.reps.map(x => hrow('Reporte', `<b>${esc(x.reported_name)}</b> <span class="tag reason">${esc(x.reason)}</span> ${htag(x.status)}<small>de ${esc(x.profiles?.username)}${when(x)}</small>`, `/reports/${x.id}/revert`)))}
       ${hsec('Mensajes atendidos', H2.msgs.map(x => hrow('Mensaje', `<b>${esc(x.subject)}</b> de ${user(x.profiles?.username)} ${htag(x.status)}<small>${x.reply ? 'Respuesta: ' + esc(x.reply) : ''}${when(x)}</small>`, `/messages/${x.id}/revert`, 'Revertir', x.status === 'read' ? 'Vuelve a quedar sin leer' : 'Se reabre y se borra la respuesta')))}
       ${hsec('Baneos quitados', H2.bans.map(x => hrow('Baneo', `<b>${esc(x.profiles?.username)}</b> · ${esc(x.reason)}<small>${x.ends_at ? 'hasta ' + fmt(x.ends_at) : 'permanente'}${when(x)}</small>`, `/bans/${x.id}/restore`, 'Volver a banear', 'Restaura el baneo')))}`;
@@ -1335,7 +1379,7 @@ const views = {
       plus: `<div class="two"><section>${head('Añadir un nivel a la Lista +')}${fLevelPlus}</section><section>${head('Añadir jugador a la Lista +')}${fPlayer('pp', plus, 'Añadir jugador a un nivel de la Lista +')}</section></div>${manage('m-plus', 'Gestionar Lista +', plus)}`,
       community: `${head('Añadir un nivel de la comunidad')}${fComm}`
     };
-    const tabs = [['review', 'Revisión', pend.length + lpend.length], ['support', 'Soporte', rpend.length + minbox.length + (dmu.team || 0)], ['bans', 'Baneos'], ['list', 'Lista'], ['plus', 'Lista +'], ['community', 'Comunidad'], ['history', 'Historial']];
+    const tabs = [['review', 'Revisión', pend.length + lpend.length + spend.length], ['support', 'Soporte', rpend.length + minbox.length + (dmu.team || 0)], ['bans', 'Baneos'], ['list', 'Lista'], ['plus', 'Lista +'], ['community', 'Comunidad'], ['history', 'Historial']];
     if (me.owner) { tabs.push(['admins', 'Admins']); P.admins = `${head('Administradores')}<form class="card af" id="ad" aria-label="Dar o quitar rango de admin">${fl('Nombre de perfil', '<input name="us" required>')}<button>Dar rango admin</button><button type="button" class="alt" id="adx">Quitar rango admin</button></form>
       ${head('Bot de Discord')}<div class="card botcard"><p class="hint" style="margin:0 0 10px">Con el bot, los jugadores envían récords y niveles desde Discord con <b>/enviar</b>. Llegan a <b>Revisión</b> con la etiqueta <span class="tag discord">Discord</span>.</p>
         <label for="boturl">1. URL para Discord <small>(Developer Portal → General Information → Interactions Endpoint URL)</small></label>
@@ -1373,9 +1417,16 @@ const views = {
     };
     adm.onclick = async e => {
       const b = e.target.closest('button'); if (!b) return;
-      const box = b.closest('[data-s],[data-l],[data-r],[data-m]');
+      const box = b.closest('[data-s],[data-l],[data-g],[data-r],[data-m]');
       if (b.dataset.at) return showTab(b.dataset.at);
       if (b.dataset.rf) { RF = b.dataset.rf; return applyRF(); }
+      if (b.dataset.fill && box) { // copia los datos de la sugerencia al formulario "Añadir un nivel" de la Lista o la Lista +
+        const g = spend.find(x => String(x.id) === box.dataset.g); if (!g) return;
+        showTab(b.dataset.fill); const f = $(b.dataset.fill === 'plus' ? '#np' : '#nl');
+        Object.entries({ nm: g.name, cr: g.creator, gd: g.gd_id, vd: g.video, df: g.difficulty }).forEach(([k, v]) => { if (f.elements[k]) f.elements[k].value = v; });
+        flash(`Datos de "${g.name}" copiados. Elige la posición y pulsa "Añadir nivel". Después acepta la sugerencia en Revisión.`, true);
+        f.scrollIntoView({ block: 'center' }); f.elements.ps.focus(); return;
+      }
       if (b.id === 'botcopy') { const i = $('#boturl'); i.select(); try { await navigator.clipboard.writeText(i.value); b.textContent = '¡Copiado!'; } catch { document.execCommand?.('copy'); b.textContent = '¡Copiado!'; } setTimeout(() => { b.textContent = 'Copiar'; }, 1800); return; }
       if (b.id === 'botreg') { // la función del bot comprueba que eres admin y registra /enviar en Discord
         const m = $('#botmsg'); b.disabled = true; m.className = 'msg'; m.textContent = 'Registrando…';
@@ -1392,7 +1443,7 @@ const views = {
       if (b.dataset.act && box) {
         const rec = !!box.dataset.s, nt = box.querySelector('[data-note]').value;
         if (b.dataset.act === 'note' && !nt.trim()) return flash('Escribe la nota primero.');
-        const sid = box.dataset.s || box.dataset.l, kind = rec ? 'submissions' : 'lvsubs';
+        const sid = box.dataset.s || box.dataset.l || box.dataset.g, kind = rec ? 'submissions' : box.dataset.g ? 'suggest' : 'lvsubs';
         return run(() => api(`/${kind}/${sid}`, 'PUT', { action: b.dataset.act, note: nt, levelId: box.querySelector('[data-lv]')?.value }), { accepted: 'Envío aceptado.', rejected: 'Envío rechazado.', note: 'Nota enviada.' }[b.dataset.act],
           b.dataset.act === 'note' ? null : put(`/${kind}/${sid}/revert`));
       }

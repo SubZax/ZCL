@@ -849,3 +849,24 @@ html[data-theme="bright"] .tag.d-insane-demon{color:#8f0f22}
 html[data-theme="bright"] .tag.d-extreme-demon{color:#5a1020}
 html[data-theme="bright"] .tag.d-extreme-demon{background:linear-gradient(90deg,rgba(90,16,32,.16),rgba(90,16,32,.05))}
 html[data-theme="bright"] .tag.new{color:#8a5a00}
+
+/* ===== Envíos › Sugerir ===== */
+.choices{grid-template-columns:repeat(5,1fr)}
+@media(max-width:899px){.choices{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:700px){.choices{grid-template-columns:1fr 1fr}.choices .choice:last-child:nth-child(odd){grid-column:1/-1}}
+.card.warn.sugwarn{margin:0 0 12px;padding:12px 14px;font-size:.92rem;line-height:1.45}
+fieldset.sugto{border:1px solid var(--line);border-radius:var(--r-sm);margin:12px 0 4px;padding:10px 12px;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center}
+fieldset.sugto legend{padding:0 6px;color:var(--text);font-size:.9rem;font-weight:600}
+fieldset.sugto legend small{color:var(--dim);font-weight:400}
+label.ck{display:inline-flex;align-items:center;gap:8px;margin:0;min-height:40px;padding:0 4px;font-weight:600;cursor:pointer;color:var(--text)}
+label.ck input{width:20px;height:20px;margin:0;accent-color:var(--accent);flex:none}
+label.ck:has(input:disabled){opacity:.45;cursor:not-allowed}
+fieldset.sugto .hint{flex:1 1 100%;margin:0}
+#tph.bad{color:var(--gold)}
+.rv-to{margin:8px 0 0;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:.85rem;color:var(--dim)}
+.rv-fill{grid-column:2;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;padding-top:8px;margin-top:2px;border-top:1px dashed var(--line)}
+.rv-fill span{flex:1 1 100%;font-size:.8rem;color:var(--dim)}
+.rv-fill button{margin:0;min-height:36px}
+@media (max-width:699px){.rv-fill{grid-column:1}.rv-fill button{flex:1 1 0;min-height:42px}}
+.rv-kind.k-sug{color:#ffe28a}
+.card.warn.sugwarn{background:var(--panel2);background:color-mix(in srgb,var(--red) 12%,var(--panel))}
