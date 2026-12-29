@@ -511,7 +511,7 @@ const thumb = l => ytId(l.video) ? `style="background-image:url(https://img.yout
 const status = { pending: 'Pendiente', approved: 'Aprobado', accepted: 'Aceptado', rejected: 'Rechazado' };
 const dcTag = x => x?.source === 'discord' ? ' <span class="tag discord" title="Enviado con el bot de Discord">Discord</span>' : '';
 const stTag = s => `<span class="tag ${s === 'accepted' ? 'approved' : s}">${status[s] || s}</span>`;
-const dcls = d => 'd-' + norm(d).split(' ')[0]; // color de la etiqueta según la dificultad
+const dcls = d => 'd-' + norm(d).trim().replace(/\s+/g, '-'); // medalla y color de la etiqueta según la dificultad (d-easy, d-easy-demon…)
 // Fila de nivel (Lista y Lista +): puesto, miniatura, nombre y puntos/lunas
 const lvRow = l => `<a class="row" href="#/level/${l.id}"><div class="rank">#${l.position}</div><div class="thumb" ${thumb(l)}>${ytId(l.video) ? '' : '<span>Sin vídeo</span>'}</div>
   <div class="info"><h3>${esc(l.name)}</h3><small>por ${esc(l.creator) || '—'}${l.plus ? ` <span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span>` : ''}</small></div>
@@ -529,7 +529,7 @@ const mySubs = (subs, lsubs) => {
   const items = [...subs.map(s => ({ k: 'submissions', t: 'Récord', n: s.level_name, s })), ...lsubs.map(s => ({ k: 'lvsubs', t: 'Nivel', n: s.name, s }))]
     .sort((a, b) => String(b.s.created_at || '').localeCompare(String(a.s.created_at || '')));
   return items.length ? `<ul class="ilist">${items.map(({ k, t, n, s }) => `<li class="irow"><div class="irow-main"><span class="kind">${t}${s.plus ? ' · Lista +' : ''}</span>
-    <b>${esc(n)}</b>${dcTag(s)}${s.percent && s.percent < 100 ? ` <span class="tag">${s.percent}%</span>` : ''} ${stTag(s.status)}
+    <b>${esc(n)}</b>${dcTag(s)}${s.percent && s.percent < 100 ? ` <span class="tag prog">${s.percent}%</span>` : ''} ${stTag(s.status)}
     ${s.mod_note ? `<small>Nota del moderador: ${esc(s.mod_note)}</small>` : ''}${s.created_at ? `<small>${fmt(s.created_at)}</small>` : ''}</div>
     ${s.status === 'pending' ? `<button class="sm ghost" data-wd="${k}/${s.id}" aria-label="Retirar ${t.toLowerCase()} ${esc(n)}">Retirar</button>` : ''}</li>`).join('')}</ul>`
     : '<p class="empty">Todavía no enviaste nada.</p>';
@@ -565,13 +565,13 @@ function profileHTML(p, actions = '') { // actions: botones (Seguir, Mensaje, Re
   // Tarjeta de un nivel completado o con progreso: miniatura del vídeo del récord
   const lv = l => {
     const done = l.percent === 100, vid = /^https?:\/\//.test(l.video) ? l.video : '';
-    const val = done ? (l.plus ? `🌙 ${l.moons}` : `${l.points} pts`) : `${l.percent}%`;
+    const val = done ? (l.plus ? `${l.moons} ${l.moons === 1 ? "luna" : "lunas"}` : `${l.points} pts`) : `${l.percent}%`;
     return `<article class="pcard${done ? '' : ' prog'}">
       <a class="pc-th" ${thumbOf(l.video, l.lvideo)} href="${vid ? esc(vid) : '#/level/' + l.id}"${vid ? ' target="_blank" rel="noopener nofollow"' : ''} aria-label="${vid ? 'Ver el vídeo del récord en ' : 'Abrir '}${esc(l.name)}">
         <span class="pc-pos">#${l.position}${l.plus ? ' · Lista +' : ''}</span>${vid ? '<span class="pc-play" aria-hidden="true">▶</span>' : ''}${thumbOf(l.video, l.lvideo) ? '' : '<span class="pc-none">Sin vídeo</span>'}
         ${done ? '' : `<span class="pc-bar" aria-hidden="true"><i style="width:${l.percent}%"></i></span>`}</a>
       <div class="pc-body"><a class="pc-name" href="#/level/${l.id}">${esc(l.name)}</a>
-        <div class="pc-meta"><span class="tag ${done ? (l.plus ? 'plus' : 'approved') : 'pending'}">${val}</span>${l.plus && l.difficulty ? ` <span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span>` : ''}
+        <div class="pc-meta"><span class="tag ${done ? (l.plus ? 'plus' : 'approved') : 'prog'}">${val}</span>${l.plus && l.difficulty ? ` <span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span>` : ''}
           ${admin && l.rid ? `<button class="sm alt" data-edv="${l.rid}" aria-label="Editar récord de ${esc(p.name)} en ${esc(l.name)}">Editar</button>` : ''}</div></div></article>`;
   };
   const pub = n => `<article class="pcard"><a class="pc-th" ${thumbOf(n.video)} href="${/^https:\/\//.test(n.video || '') ? esc(n.video) : '#/community'}"${n.video ? ' target="_blank" rel="noopener nofollow"' : ''} aria-label="${esc(n.name)}">
@@ -579,7 +579,7 @@ function profileHTML(p, actions = '') { // actions: botones (Seguir, Mensaje, Re
     <div class="pc-body"><a class="pc-name" href="#/community">${esc(n.name)}</a><div class="pc-meta"><span class="tag ${dcls(n.difficulty)}">${esc(n.difficulty)}</span> <small>por ${esc(n.creator)}</small></div></div></article>`;
   const sec = (title, list, card, empty) => `<h2>${title} <span class="pill">${list.length}</span></h2>${list.length ? `<div class="pgrid">${list.map(card).join('')}</div>` : `<div class="card empty">${empty}</div>`}`;
   return `<div class="card prof${fr ? ' fr fr-' + fr : ''}"><div class="av-wrap">${avatar(p, 1)}</div><div class="prof-info"><h1>${esc(p.name)}</h1>
-    <p class="sub" style="margin:2px 0 8px">${p.rank ? `Top #${p.rank} · ` : ''}${p.points} puntos ${p.title ? `<span class="tag approved">${esc(p.title)}</span>` : ''} ${p.owner ? '<span class="tag pending">Owner</span>' : p.role === 'admin' ? '<span class="tag pending">Admin</span>' : ''}</p>
+    <p class="sub" style="margin:2px 0 8px">${p.rank ? `Top #${p.rank} · ` : ''}${p.points} puntos ${p.title ? `<span class="tag title">${esc(p.title)}</span>` : ''} ${p.owner ? '<span class="tag owner">Owner</span>' : p.role === 'admin' ? '<span class="tag admin">Admin</span>' : ''}</p>
     ${p.pid ? `<p class="sub" style="margin:0 0 8px">👥 ${p.followers} seguidores · ${p.following} siguiendo</p>` : ''}${p.profile?.bio ? `<p style="margin:0 0 8px;white-space:pre-wrap">${esc(p.profile.bio)}</p>` : ''}${links ? `<div class="socials">${links}</div>` : ''}${actions}</div></div>
     <div class="card grid"><div class="stat"><span>Puntos</span><b>${p.points}</b></div><div class="stat"><span>Niveles</span><b>${p.levels.length + (p.plusLevels || []).length}</b></div><div class="stat"><span>🌙 Lunas</span><b>${p.moons || 0}</b></div></div>
     ${sec('Niveles completados', p.levels, lv, 'Todavía no ha completado ningún nivel de la lista.')}
@@ -619,8 +619,8 @@ function confirmBox(text, ok) {
 
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
 const victorCard = v => `<div class="victor"><a href="${prof(v.user)}">${avatar({ name: v.user, avatar: v.avatar })}</a>
-  <div class="vinfo"><a class="vname" href="${prof(v.user)}">${esc(v.user)}</a><div><span class="tag ${v.percent === 100 ? 'approved' : 'pending'}">${v.percent}%</span></div></div>
-  ${v.video ? `<a class="vlink" href="${esc(v.video)}" target="_blank" rel="noopener nofollow">▶ Completion${host(v.video) ? ` <small>${esc(host(v.video))}</small>` : ''}</a>` : '<span class="tag">Sin vídeo</span>'}
+  <div class="vinfo"><a class="vname" href="${prof(v.user)}">${esc(v.user)}</a><div><span class="tag ${v.percent === 100 ? 'approved' : 'prog'}">${v.percent}%</span></div></div>
+  ${v.video ? `<a class="vlink" href="${esc(v.video)}" target="_blank" rel="noopener nofollow">▶ Completion${host(v.video) ? ` <small>${esc(host(v.video))}</small>` : ''}</a>` : '<span class="tag novid">Sin vídeo</span>'}
   ${me?.role === 'admin' ? `<button class="sm alt" data-edv="${v.id}">Editar</button>` : ''}</div>`;
 
 // Ventana para que un admin edite un nivel ya publicado (de la Lista o de Community Levels)
@@ -765,7 +765,7 @@ const views = {
       <div class="toolbar"><input id="q" placeholder="Buscar jugador" aria-label="Buscar jugador" autocomplete="off"></div><div id="res"></div>`;
     const draw = () => {
       const q = norm($('#q').value), rows = p.filter(x => norm(x.name).includes(q));
-      $('#res').innerHTML = `<div class="card"><table><tr><th>#</th><th>Jugador</th><th>Niveles</th><th>🌙 Lunas</th></tr>${rows.map(x => `<tr><td>${x.rank}</td><td><a class="pl" href="${prof(x.name)}">${avatar(x)}${esc(x.name)}</a> ${x.title ? `<span class="tag approved">${esc(x.title)}</span>` : ''}</td><td>${x.levels}</td><td>${x.moons}</td></tr>`).join('') || '<tr><td colspan="4">Todavía no hay jugadores con lunas.</td></tr>'}</table></div>`;
+      $('#res').innerHTML = `<div class="card"><table><tr><th>#</th><th>Jugador</th><th>Niveles</th><th>🌙 Lunas</th></tr>${rows.map(x => `<tr><td>${x.rank}</td><td><a class="pl" href="${prof(x.name)}">${avatar(x)}${esc(x.name)}</a> ${x.title ? `<span class="tag title">${esc(x.title)}</span>` : ''}</td><td>${x.levels}</td><td>${x.moons}</td></tr>`).join('') || '<tr><td colspan="4">Todavía no hay jugadores con lunas.</td></tr>'}</table></div>`;
     };
     $('#q').oninput = draw; draw();
   },
@@ -775,7 +775,7 @@ const views = {
       ${switcher('Clasificaciones', [['#/leaderboard', 'Puntos'], ['#/moons', 'Lunas']], '#/leaderboard')}
       <div class="toolbar"><input id="q" placeholder="Buscar jugador o perfil" aria-label="Buscar jugador" autocomplete="off"></div><div id="res"></div>`;
     const row = x => `<tr${x.points > 0 ? '' : ' class="off"'}><td>${x.rank ?? '—'}</td>`;
-    const table = rows => { rows = [...rows].sort((a, b) => (b.points > 0) - (a.points > 0)); const k = rows.findIndex(x => !(x.points > 0)); return `<div class="card"><table><tr><th>#</th><th>Jugador</th><th>Niveles</th><th>Puntos</th></tr>${rows.map((x, i) => `${i === k && i > 0 ? `<tr class="sep"><td colspan="4">Sin puntos todavía · ${rows.length - k}</td></tr>` : ''}${row(x)}<td><a class="pl" href="${prof(x.name)}">${avatar(x)}${esc(x.name)}</a> ${x.title ? `<span class="tag approved">${esc(x.title)}</span>` : ''}</td><td>${x.levels}</td><td>${x.points}</td></tr>`).join('') || '<tr><td colspan="4">No se encontró ningún perfil.</td></tr>'}</table></div>`; };
+    const table = rows => { rows = [...rows].sort((a, b) => (b.points > 0) - (a.points > 0)); const k = rows.findIndex(x => !(x.points > 0)); return `<div class="card"><table><tr><th>#</th><th>Jugador</th><th>Niveles</th><th>Puntos</th></tr>${rows.map((x, i) => `${i === k && i > 0 ? `<tr class="sep"><td colspan="4">Sin puntos todavía · ${rows.length - k}</td></tr>` : ''}${row(x)}<td><a class="pl" href="${prof(x.name)}">${avatar(x)}${esc(x.name)}</a> ${x.title ? `<span class="tag title">${esc(x.title)}</span>` : ''}</td><td>${x.levels}</td><td>${x.points}</td></tr>`).join('') || '<tr><td colspan="4">No se encontró ningún perfil.</td></tr>'}</table></div>`; };
     let t;
     const draw = async () => {
       const q = $('#q').value.trim();
@@ -895,10 +895,10 @@ const views = {
     if (!prefill && SUPPRE) { prefill = SUPPRE; SUPPRE = ''; }
     let mr = [], mm = [];
     const load = async () => { [mr, mm] = await Promise.all([api('/reports/mine'), api('/messages/mine')]); };
-    const tkTag = { pending: ['Pendiente', 'pending'], resolved: ['Resuelto', 'approved'], dismissed: ['Descartado', 'rejected'], unread: ['Enviado', 'pending'], read: ['Leído', 'pending'], closed: ['Cerrado', 'approved'] };
+    const tkTag = { pending: ['Pendiente', 'pending'], resolved: ['Resuelto', 'approved'], dismissed: ['Descartado', 'rejected'], unread: ['Enviado', 'pending'], read: ['Leído', 'read'], closed: ['Cerrado', 'approved'] };
     const tk = s => `<span class="tag ${tkTag[s][1]}">${tkTag[s][0]}</span>`;
     const draw = () => {
-      const tickets = [...mr.map(r => ({ k: 'reports', at: r.created_at, open: r.status === 'pending', html: `<span class="kind">Reporte</span><b>${esc(r.reported_name)}</b> ${tk(r.status)} <span class="tag">${esc(r.reason)}</span>
+      const tickets = [...mr.map(r => ({ k: 'reports', at: r.created_at, open: r.status === 'pending', html: `<span class="kind">Reporte</span><b>${esc(r.reported_name)}</b> ${tk(r.status)} <span class="tag reason">${esc(r.reason)}</span>
           ${r.admin_note ? `<small>Nota de los admins: ${esc(r.admin_note)}</small>` : ''}<small>${fmt(r.created_at)}</small>`, id: r.id })),
         ...mm.map(m => ({ k: 'messages', at: m.created_at, open: m.status !== 'closed', html: `<span class="kind">Mensaje</span><b>${esc(m.subject)}</b> ${tk(m.status)}
           <p class="pre">${esc(m.body)}</p>${m.reply ? `<small><b>Respuesta:</b> ${esc(m.reply)}</small>` : ''}<small>${fmt(m.created_at)}</small>`, id: m.id }))]
@@ -1077,7 +1077,7 @@ const views = {
         <div class="rule-body"><p class="rule-k">Regla ${i + 1}</p><h2 id="rt${i}">${r.t}</h2><p>${r.d}</p>
           ${r.meter ? `<div class="meter" role="img" aria-label="Barra de progreso: hasta el 60 % se rechaza, desde el 61 % se acepta"><span class="m-no">0–60 % ✕</span><span class="m-ok">61–100 % ✓</span></div>` : ''}
           ${r.ok ? `<div class="rule-ex"><span class="ex ok"><b>✓ Válido:</b> ${r.ok}</span><span class="ex no"><b>✕ No válido:</b> ${r.no}</span></div>` : ''}
-          <p class="rule-c"><span class="tag ${{ hard: 'rejected', soft: 'pending', ok: 'approved' }[r.lv]}">${r.lab}</span> ${r.c}</p></div></li>`).join('')}</ol>
+          <p class="rule-c"><span class="tag ${{ hard: 'rejected', soft: 'warn', ok: 'approved' }[r.lv]}">${r.lab}</span> ${r.c}</p></div></li>`).join('')}</ol>
       <div class="card rules-help"><div><b>¿Tienes dudas sobre alguna regla?</b><br><span class="hint" style="margin:0">Escríbeles a los admins desde Soporte y te responderán por notificación.</span></div><a class="btn alt sm" href="#/support" id="ask">Contactar admins</a></div>`;
     $('#ask').onclick = () => { SUPT = 'msg'; };
   },
@@ -1280,7 +1280,7 @@ const views = {
       return `<article class="card rv" data-s="${s.id}" data-k="${k}" data-src="${s.source === 'discord' ? 'discord' : 'web'}">
       ${rvThumb(s.video, k, `Ver el vídeo de ${esc(s.profiles?.username)} en ${esc(s.level_name)}`, 'Sin vídeo')}
       <div class="rv-b">${rvWho(s)}<h3 class="rv-t">${esc(s.level_name)}</h3>
-        <div class="rv-tags"><span class="tag ${done ? 'approved' : 'pending'}">${done ? '✓ Completado · 100 %' : `Progreso · ${s.percent} %`}</span><span class="rv-what">Récord de la ${KIND[k][1]}</span></div>
+        <div class="rv-tags"><span class="tag ${done ? 'approved' : 'prog'}">${done ? 'Completado · 100 %' : `Progreso · ${s.percent} %`}</span><span class="rv-what">Récord de la ${KIND[k][1]}</span></div>
         ${s.notes ? `<p class="rv-q"><b>Nota del jugador:</b> ${esc(s.notes)}</p>` : ''}${s.mod_note ? `<p class="rv-q mine"><b>Tu nota:</b> ${esc(s.mod_note)}</p>` : ''}</div>
       ${rvActs(`<label class="rv-lv"><span>Añadir a</span><select data-lv aria-label="Nivel donde añadir el récord">${levelOpts(s)}</select></label>`)}</article>`; };
     const lvlItem = l => `<article class="card rv" data-l="${l.id}" data-k="lvl" data-src="${l.source === 'discord' ? 'discord' : 'web'}">
@@ -1296,10 +1296,10 @@ const views = {
     const reviewPanel = `<div class="rvbar"><h2 class="ah">Pendientes de revisar <span class="pill">${nF.all}</span></h2><p class="hint">Los más antiguos salen primero. Toca la miniatura para abrir el vídeo.</p>
       <div class="rvf" role="group" aria-label="Filtrar envíos">${RFS.map(([k, t]) => `<button type="button" class="chip" data-rf="${k}" aria-pressed="${RF === k}">${t} <span class="n">${nF[k]}</span></button>`).join('')}</div></div>
       <div class="rvlist">${allPend.map(x => x.h).join('')}</div><p class="empty" id="rvnone" hidden></p>`;
-    const repItem = r => `<article class="card it" data-r="${r.id}"><div class="it-h"><b>${user(r.reported_name)}</b> <span class="tag pending">${esc(r.reason)}</span> reportado por ${user(r.profiles?.username)} · ${fmt(r.created_at)}</div>
+    const repItem = r => `<article class="card it" data-r="${r.id}"><div class="it-h"><b>${user(r.reported_name)}</b> <span class="tag reason">${esc(r.reason)}</span> reportado por ${user(r.profiles?.username)} · ${fmt(r.created_at)}</div>
       <p class="it-n" style="white-space:pre-wrap">${esc(r.details)}</p>${r.evidence ? `<a href="${esc(r.evidence)}" target="_blank" rel="noopener nofollow">Ver evidencia</a>` : ''}
       <div class="it-f">${note('Nota para quien reportó (opcional)', 'data-note', 500)}<button class="sm" data-ra="resolved">Resolver</button><button class="sm alt" data-ra="dismissed">Descartar</button></div></article>`;
-    const msgItem = m => `<article class="card it" data-m="${m.id}"><div class="it-h"><b>${esc(m.subject)}</b> <span class="tag ${m.status === 'unread' ? 'pending' : ''}">${m.status === 'unread' ? 'Nuevo' : 'Leído'}</span> de ${user(m.profiles?.username)} · ${fmt(m.created_at)}</div>
+    const msgItem = m => `<article class="card it" data-m="${m.id}"><div class="it-h"><b>${esc(m.subject)}</b> <span class="tag ${m.status === 'unread' ? 'new' : 'read'}">${m.status === 'unread' ? 'Nuevo' : 'Leído'}</span> de ${user(m.profiles?.username)} · ${fmt(m.created_at)}</div>
       <p class="it-n" style="white-space:pre-wrap">${esc(m.body)}</p>
       <div class="it-f">${note('Respuesta (le llegará como notificación)', 'data-reply', 1000)}<button class="sm" data-ma="reply">Responder</button><button class="sm alt" data-ma="read">Marcar leído</button><button class="sm ghost" data-ma="close">Archivar</button></div></article>`;
     const dif = list => `<select name="df">${list.map(d => `<option>${d}</option>`).join('')}</select>`;
@@ -1312,18 +1312,18 @@ const views = {
       <a class="m-th" ${thumb(l)} href="#/level/${l.id}" aria-label="Abrir ${esc(l.name)}"><span class="lvl-pos">#${l.position}</span></a>
       <div class="m-info"><a class="m-name" href="#/level/${l.id}">${esc(l.name)}</a><small>por ${esc(l.creator) || '—'} · ID ${esc(l.gdId) || '—'} · ${l.plus ? '🌙 ' + l.moons + ' · ' + esc(l.difficulty) : l.points + ' pts'}</small></div>
       <div class="m-act"><button class="sm alt" data-edl="${l.id}" aria-label="Editar ${esc(l.name)}">Editar</button><button class="sm" data-mv="${l.id}" aria-label="Mover ${esc(l.name)}">Mover</button><button class="sm ghost" data-del="${l.id}" aria-label="Eliminar ${esc(l.name)}">Eliminar</button></div>
-      <details class="m-v"><summary>Victors y progreso (${l.victors.length})</summary><div class="chips">${l.victors.map(v => `<span class="chip"><a href="${prof(v.user)}">${esc(v.user)}</a> <span class="tag ${v.percent === 100 ? 'approved' : 'pending'}">${v.percent}%</span><button class="sm alt" data-edv="${v.id}" aria-label="Editar victor de ${esc(v.user)}">Editar</button><button class="sm ghost" data-rm="${v.id}" aria-label="Quitar a ${esc(v.user)}">Quitar</button></span>`).join('') || '<span class="empty">Sin jugadores todavía</span>'}</div></details></div>`;
+      <details class="m-v"><summary>Victors y progreso (${l.victors.length})</summary><div class="chips">${l.victors.map(v => `<span class="chip"><a href="${prof(v.user)}">${esc(v.user)}</a> <span class="tag ${v.percent === 100 ? 'approved' : 'prog'}">${v.percent}%</span><button class="sm alt" data-edv="${v.id}" aria-label="Editar victor de ${esc(v.user)}">Editar</button><button class="sm ghost" data-rm="${v.id}" aria-label="Quitar a ${esc(v.user)}">Quitar</button></span>`).join('') || '<span class="empty">Sin jugadores todavía</span>'}</div></details></div>`;
     const manage = (id, title, list) => `${head(title, list.length)}<input class="mfilter" type="search" data-mf="${id}" placeholder="Filtrar por nombre, creador o ID" aria-label="Filtrar ${title}"><div id="${id}">${list.map(mrow).join('') || empty('Todavía no hay niveles.')}</div>`;
-    const hstat = { accepted: ['Aceptado', 'approved'], rejected: ['Rechazado', 'rejected'], resolved: ['Resuelto', 'approved'], dismissed: ['Descartado', 'rejected'], read: ['Leído', 'pending'], closed: ['Respondido / archivado', 'approved'] };
+    const hstat = { accepted: ['Aceptado', 'approved'], rejected: ['Rechazado', 'rejected'], resolved: ['Resuelto', 'approved'], dismissed: ['Descartado', 'rejected'], read: ['Leído', 'read'], closed: ['Respondido / archivado', 'approved'] };
     const htag = st => `<span class="tag ${hstat[st]?.[1] || ''}">${hstat[st]?.[0] || esc(st)}</span>`;
     const when = x => x.reviewed_at || x.lifted_at ? ` · ${fmt(x.reviewed_at || x.lifted_at)}` : '';
     const hrow = (kind, main, url, label = 'Revertir', hint = 'Vuelve a quedar pendiente') => `<li class="irow"><div class="irow-main"><span class="kind">${kind}</span>${main}</div><button class="sm alt" data-rv="${url}" title="${hint}">${label}</button></li>`;
     const hsec = (title, list) => `${head(title, list.length)}${list.length ? `<ul class="ilist card">${list.join('')}</ul>` : empty('Nada por aquí todavía.')}`;
     const H2 = hist || { recs: [], lvls: [], reps: [], msgs: [], bans: [] };
     const histPanel = `<p class="hint">Lo último que revisaron los admins. <b>Revertir</b> lo devuelve a pendiente y deshace sus cambios (por ejemplo, quita de la lista el récord que se añadió al aceptarlo).</p>
-      ${hsec('Récords revisados', H2.recs.map(x => hrow('Récord', `${user(x.profiles?.username)} → <b>${esc(x.level_name)}</b>${dcTag(x)} <span class="tag">${x.percent ?? 100}%</span>${x.plus ? ' <span class="tag plus">Lista +</span>' : ''} ${htag(x.status)}<small>${x.mod_note ? 'Nota: ' + esc(x.mod_note) : ''}${when(x)}</small>`, `/submissions/${x.id}/revert`)))}
+      ${hsec('Récords revisados', H2.recs.map(x => hrow('Récord', `${user(x.profiles?.username)} → <b>${esc(x.level_name)}</b>${dcTag(x)} <span class="tag ${(x.percent ?? 100) < 100 ? 'prog' : 'approved'}">${x.percent ?? 100}%</span>${x.plus ? ' <span class="tag plus">Lista +</span>' : ''} ${htag(x.status)}<small>${x.mod_note ? 'Nota: ' + esc(x.mod_note) : ''}${when(x)}</small>`, `/submissions/${x.id}/revert`)))}
       ${hsec('Niveles revisados', H2.lvls.map(x => hrow('Nivel', `<b>${esc(x.name)}</b>${dcTag(x)} por ${esc(x.creator)} · enviado por ${user(x.profiles?.username)} ${htag(x.status)}<small>${x.status === 'accepted' ? 'Está en Community Levels' : ''}${when(x)}</small>`, `/lvsubs/${x.id}/revert`)))}
-      ${hsec('Reportes revisados', H2.reps.map(x => hrow('Reporte', `<b>${esc(x.reported_name)}</b> <span class="tag">${esc(x.reason)}</span> ${htag(x.status)}<small>de ${esc(x.profiles?.username)}${when(x)}</small>`, `/reports/${x.id}/revert`)))}
+      ${hsec('Reportes revisados', H2.reps.map(x => hrow('Reporte', `<b>${esc(x.reported_name)}</b> <span class="tag reason">${esc(x.reason)}</span> ${htag(x.status)}<small>de ${esc(x.profiles?.username)}${when(x)}</small>`, `/reports/${x.id}/revert`)))}
       ${hsec('Mensajes atendidos', H2.msgs.map(x => hrow('Mensaje', `<b>${esc(x.subject)}</b> de ${user(x.profiles?.username)} ${htag(x.status)}<small>${x.reply ? 'Respuesta: ' + esc(x.reply) : ''}${when(x)}</small>`, `/messages/${x.id}/revert`, 'Revertir', x.status === 'read' ? 'Vuelve a quedar sin leer' : 'Se reabre y se borra la respuesta')))}
       ${hsec('Baneos quitados', H2.bans.map(x => hrow('Baneo', `<b>${esc(x.profiles?.username)}</b> · ${esc(x.reason)}<small>${x.ends_at ? 'hasta ' + fmt(x.ends_at) : 'permanente'}${when(x)}</small>`, `/bans/${x.id}/restore`, 'Volver a banear', 'Restaura el baneo')))}`;
     const P = {
