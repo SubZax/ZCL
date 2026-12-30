@@ -136,7 +136,7 @@ const board = db => {
   const meta = Object.fromEntries(db.meta.map(m => [m.key, m])), t = {}, get = (n, av) => (t[norm(n)] ||= { name: n, avatar: av || '', levelPts: 0, moons: 0, levels: [], plusLevels: [], progress: [] });
   const group = flag => db.levels.filter(l => !!l.plus === flag);
   group(false).forEach((l, i) => db.records.filter(r => r.level_id === l.id).forEach(r => {
-    const p = get(r.player, r.avatar_url), e = { id: l.id, name: l.name, position: i + 1, percent: r.percent, points: r.percent === 100 ? points(i + 1) : 0, video: r.video || '', lvideo: l.video || '', rid: r.id };
+    const p = get(r.player, r.avatar_url), e = { id: l.id, name: l.name, position: i + 1, percent: r.percent, points: r.percent === 100 ? points(i + 1) : 0, video: r.video || '', lvideo: l.video || '', rid: r.id, difficulty: l.difficulty || '' };
     if (r.percent === 100) { p.levels.push(e); p.levelPts += e.points; } else p.progress.push(e); // solo el 100% da puntos
   }));
   group(true).forEach((l, i) => db.records.filter(r => r.level_id === l.id).forEach(r => { // Lista +: da lunas, no puntos
@@ -148,6 +148,7 @@ const board = db => {
     return { ...p, levelPts: lp, title: m.title || '', points: lp }; // los puntos salen solo de los niveles completados
   }).sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
 };
+const hardest = arr => { if (!arr?.length) return null; const b = arr.reduce((a, c) => c.position < a.position ? c : a); return { id: b.id, name: b.name, position: b.position, difficulty: b.difficulty || '' }; }; // el nivel más difícil (puesto más alto) que completó
 const moonRanked = db => board(db).filter(p => p.moons > 0).sort((a, b) => b.moons - a.moons || a.name.localeCompare(b.name)).map((p, i) => ({ ...p, rank: i + 1 }));
 const ranked = db => board(db).filter(p => p.points > 0).map((p, i) => ({ ...p, rank: i + 1 })); // sin puntos no aparecen en el leaderboard
 const A = fn => x => { if (me?.role !== 'admin') throw new Error('Solo administradores.'); return fn(x); };
@@ -259,20 +260,20 @@ const H = {
     });
   },
   'GET leaderboard': async () => { // con puntos arriba; después todos los demás perfiles (sin puntos), por orden alfabético
-    const db = await loadDB(), top = ranked(db).map(({ progress, ...p }) => ({ ...p, levels: p.levels.length })), seen = new Set(top.map(p => norm(p.name))), rest_ = {};
-    board(db).forEach(p => { const k = norm(p.name); if (!seen.has(k)) rest_[k] = { name: p.name, avatar: p.avatar, title: p.title, points: 0, rank: null, levels: p.levels.length, off: true }; });
+    const db = await loadDB(), top = ranked(db).map(({ progress, ...p }) => ({ ...p, levels: p.levels.length, hardest: hardest(p.levels) })), seen = new Set(top.map(p => norm(p.name))), rest_ = {};
+    board(db).forEach(p => { const k = norm(p.name); if (!seen.has(k)) rest_[k] = { name: p.name, avatar: p.avatar, title: p.title, points: 0, rank: null, levels: p.levels.length, hardest: hardest(p.levels), off: true }; });
     const prs = await rest('profiles?select=username,avatar_url&needs_setup=is.false&order=username.asc&limit=2000').catch(() => rest('profiles?select=username,avatar_url&order=username.asc&limit=2000'));
     prs.forEach(p => { const k = norm(p.username); if (seen.has(k)) return; rest_[k] = { ...(rest_[k] || { points: 0, rank: null, levels: 0, off: true }), name: p.username, avatar: p.avatar_url || rest_[k]?.avatar || '' }; });
     return [...top, ...Object.values(rest_).sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }))];
   },
-  'GET moons': async () => moonRanked(await loadDB()).map(({ progress, plusLevels, levels, ...p }) => ({ ...p, levels: plusLevels.length })),
+  'GET moons': async () => moonRanked(await loadDB()).map(({ progress, plusLevels, levels, ...p }) => ({ ...p, levels: plusLevels.length, hardest: hardest(plusLevels) })),
   'GET search': async x => { // busca perfiles aunque no tengan puntos
     const q = x.key.replace(/[*%_,()\\]/g, '');
     if (!q) return [];
     const db = await loadDB(), lead = ranked(db), out = {};
     (await rest(`profiles?select=username,username_lc,avatar_url&username_lc=like.*${enc(q)}*&needs_setup=is.false&order=username.asc&limit=30`).catch(() => rest(`profiles?select=username,username_lc,avatar_url&username_lc=like.*${enc(q)}*&order=username.asc&limit=30`))).forEach(p => { out[p.username_lc] = { name: p.username, avatar: p.avatar_url || '', points: 0, rank: null, levels: 0 }; });
     board(db).filter(p => norm(p.name).includes(q)).forEach(p => { const k = norm(p.name), r = lead.findIndex(l => norm(l.name) === k);
-      out[k] = { name: out[k]?.name || p.name, avatar: out[k]?.avatar || p.avatar, points: p.points, rank: r < 0 ? null : r + 1, levels: p.levels.length, title: p.title }; });
+      out[k] = { name: out[k]?.name || p.name, avatar: out[k]?.avatar || p.avatar, points: p.points, rank: r < 0 ? null : r + 1, levels: p.levels.length, title: p.title, hardest: hardest(p.levels) }; });
     return Object.values(out).sort((a, b) => b.points - a.points || a.name.localeCompare(b.name)).slice(0, 30);
   },
   'GET players': async x => {
@@ -383,8 +384,12 @@ const H = {
     if (!name) throw new Error('El nombre es obligatorio.'); chkVideo(video);
     if (plus && !PLUS_DIFFS.includes(difficulty)) throw new Error('La Lista + solo admite niveles Easy Demon, Medium Demon o Hard Demon.');
     if (!plus && difficulty && !DEMONS.includes(difficulty)) throw new Error('La dificultad de la Lista debe estar entre Easy Demon y Extreme Demon.');
+    let diff = difficulty || null, ap = +aredlPos > 0 ? +aredlPos : null;
+    if (!plus && !diff) { // sin dificultad: si está en la AREDL es Extreme Demon; si no, Insane Demon (si la AREDL no responde, se queda vacío)
+      try { const h = await Promise.race([aredlFind(name, gdId), new Promise((_, no) => setTimeout(no, 6000))]); diff = h ? 'Extreme Demon' : 'Insane Demon'; if (h) ap = h.position; } catch {}
+    }
     inv(); const db = await loadDB(), group = db.levels.filter(l => !!l.plus === !!plus);
-    const [row] = await rest('levels', { method: 'POST', headers: { Prefer: 'return=representation' }, body: { name, creator, gd_id: String(gdId).replace(/\D/g, ''), video, plus: !!plus, difficulty: difficulty || null, pos: group.length + 1, ...(+aredlPos > 0 ? { aredl_pos: +aredlPos } : {}) } });
+    const [row] = await rest('levels', { method: 'POST', headers: { Prefer: 'return=representation' }, body: { name, creator, gd_id: String(gdId).replace(/\D/g, ''), video, plus: !!plus, difficulty: diff, pos: group.length + 1, ...(diff === 'Extreme Demon' && ap ? { aredl_pos: ap } : {}) } });
     const ids = group.map(l => l.id); ids.splice(Math.min(Math.max((parseInt(position) || ids.length + 1) - 1, 0), ids.length), 0, row.id);
     await order(ids);
     try { await rest('rpc/announce_level', { method: 'POST', body: { p_id: row.id } }); } catch {} // anuncio en Discord (si está configurado)
@@ -408,9 +413,9 @@ const H = {
     await rest(`levels?id=eq.${x.id}`, { method: 'PATCH', headers: min, body: patch });
     inv(); return { ok: true };
   }),
-  'PUT levels/aredl': A(async x => { // marca como Extreme Demon y guarda el puesto AREDL de los niveles de la Lista que están en la AREDL
-    const items = (x.body.items || []).filter(i => +i.id > 0 && +i.aredlPos > 0).slice(0, 300);
-    for (const i of items) await rest(`levels?id=eq.${+i.id}&plus=eq.false`, { method: 'PATCH', headers: min, body: { difficulty: 'Extreme Demon', aredl_pos: +i.aredlPos } });
+  'PUT levels/aredl': A(async x => { // dificultad según la AREDL: Extreme Demon (con su puesto) si está en la AREDL; si no, Insane Demon
+    const items = (x.body.items || []).filter(i => +i.id > 0 && DEMONS.includes(i.difficulty)).slice(0, 500);
+    for (const i of items) await rest(`levels?id=eq.${+i.id}&plus=eq.false`, { method: 'PATCH', headers: min, body: { difficulty: i.difficulty, aredl_pos: i.difficulty === 'Extreme Demon' && +i.aredlPos > 0 ? +i.aredlPos : null } });
     inv(); return { ok: true, n: items.length };
   }),
   // --- Reportes y mensajes a los admins ---
@@ -469,7 +474,11 @@ const H = {
     inv(); const all = (await loadDB()).levels, cur = all.find(v => String(v.id) === x.id), ids = all.filter(l => cur && !!l.plus === !!cur.plus).map(l => l.id), i = ids.findIndex(v => String(v) === x.id);
     if (i < 0) throw new Error('Nivel no encontrado.');
     const [id] = ids.splice(i, 1); ids.splice(Math.min(Math.max((parseInt(x.body.position) || 1) - 1, 0), ids.length), 0, id);
-    await order(ids); inv(); return { ok: true };
+    const from = i + 1, to = ids.indexOf(id) + 1;
+    if (to === from) return { ok: true, from, to };
+    await order(ids);
+    if (x.body.announce) { try { await rest('rpc/announce_move', { method: 'POST', body: { p_id: +id, p_from: from } }); } catch {} } // aviso en Discord (si está configurado)
+    inv(); return { ok: true, from, to };
   }),
   'DELETE levels': A(async x => { await rest(`levels?id=eq.${x.id}`, { method: 'DELETE' }); inv(); return { ok: true }; }),
   'POST levels/victors': A(async x => {
@@ -582,6 +591,16 @@ const aredlSpot = async (aredlPos, main) => {
   return { position: best + 1, above: nb(best - 1), below: nb(best) };
 };
 const AREDL_ICON = '<svg class="aric" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M3 20h18v2H3zM5 18l2-9 5 4 5-4 2 9z"/><circle cx="12" cy="5" r="2.2" fill="currentColor"/></svg>';
+// Qué hay que cambiar en la Lista: en la AREDL → Extreme Demon (y su puesto); fuera de la AREDL → Insane Demon.
+// Si un admin puso a mano Easy, Medium, Hard o Insane Demon a un nivel que no está en la AREDL, se respeta.
+const aredlPlan = (L, main) => main.map(l => {
+  const h = aredlMatch(L, l.name, l.gdId);
+  if (h) return l.difficulty === 'Extreme Demon' && l.aredlPos === h.position ? null : { id: l.id, difficulty: 'Extreme Demon', aredlPos: h.position };
+  return !l.difficulty || l.difficulty === 'Extreme Demon' ? { id: l.id, difficulty: 'Insane Demon', aredlPos: null } : null;
+}).filter(Boolean);
+const planMsg = items => { const e = items.filter(i => i.difficulty === 'Extreme Demon').length, n = items.length - e;
+  return `${items.length} ${items.length === 1 ? 'nivel actualizado' : 'niveles actualizados'} con la AREDL${e ? ` · ${e} extreme ${e === 1 ? 'demon' : 'demons'}` : ''}${n ? ` · ${n} insane ${n === 1 ? 'demon' : 'demons'}` : ''}.`; };
+let AUTO_AR = false; // la revisión automática se hace una vez por visita al panel
 const isNew = l => l.added && Date.now() - new Date(l.added) < 7 * 864e5; // añadido hace menos de 7 días
 // Fila de nivel (Lista y Lista +): puesto, miniatura, nombre y puntos/lunas
 const lvRow = l => { const vic = l.victors.filter(v => v.percent === 100).length, d = l.difficulty;
@@ -589,6 +608,28 @@ const lvRow = l => { const vic = l.victors.filter(v => v.percent === 100).length
   <div class="info"><h3>${esc(l.name)}${isNew(l) ? ' <span class="tag new">Nuevo</span>' : ''}</h3><small class="by">por ${esc(l.creator) || '—'}</small>
     <div class="lmeta"><span class="mi" title="Jugadores de la comunidad que lo completaron">${nic('players', 13)}${vic}<span class="lbl"> ${vic === 1 ? 'victor' : 'victors'}</span></span>${l.gdId ? `<span class="mi mid">ID ${esc(l.gdId)}</span>` : ''}${d === 'Extreme Demon' && l.aredlPos ? `<span class="mi aredl" title="Puesto en la AREDL">AREDL #${l.aredlPos}</span>` : ''}${d ? `<span class="mi dname ${dcls(d)}">${esc(d)}</span>` : ''}</div></div>
   <div class="pts">${l.plus ? `🌙 ${l.moons}` : `${l.points} pts`}</div>${d ? `<span class="lface ${dcls(d)}" aria-hidden="true"></span>` : ''}</a>`; };
+// ===== Leaderboards (Puntos y Lunas): podio, filas con barra y hardest =====
+const lbVal = (x, kind) => kind === 'moons' ? `🌙 ${x.moons}` : x.points > 0 ? `${x.points}<small> pts</small>` : '—';
+const lbHard = x => x.hardest ? `<span class="lb-hard" title="Su nivel más difícil">${x.hardest.difficulty ? `<i class="lb-face ${dcls(x.hardest.difficulty)}" aria-hidden="true"></i>` : '🏆 '}#${x.hardest.position} ${esc(x.hardest.name)}</span>` : '';
+const lbTitle = x => x.title ? ` <span class="tag title">${esc(x.title)}</span>` : '';
+const lbStats = (p, kind) => { const on = kind === 'moons' ? p : p.filter(x => x.points > 0), tot = on.reduce((a, x) => a + (x.levels || 0), 0);
+  return `<div class="lb-stats"><div><b>${on.length}</b><span>${on.length === 1 ? 'jugador' : 'jugadores'} ${kind === 'moons' ? 'con lunas' : 'con puntos'}</span></div><div><b>${tot}</b><span>${kind === 'moons' ? 'niveles de la Lista +' : 'niveles'} completados</span></div>${on[0] ? `<div class="lead"><b>${esc(on[0].name)}</b><span>va primero con ${kind === 'moons' ? `${on[0].moons} lunas` : `${on[0].points} pts`}</span></div>` : ''}</div>`; };
+const lbRow = (x, kind, max, i = 0) => { const v = kind === 'moons' ? x.moons : x.points, pct = max > 0 && v > 0 ? Math.max(4, Math.round(v / max * 100)) : 0, r = x.rank;
+  return `<li class="lb-row${x.off || !(v > 0) ? ' off' : ''}${r && r <= 3 ? ' m' + r : ''}" style="--i:${Math.min(i, 24)}"><a class="lb-a" href="${prof(x.name)}">
+    <span class="lb-rank">${r ?? '—'}</span>${avatar(x)}<span class="lb-main"><span class="lb-name"><b>${esc(x.name)}</b>${lbTitle(x)}</span>
+    <small class="lb-sub">${x.levels || 0} ${x.levels === 1 ? 'nivel' : 'niveles'}${lbHard(x) ? ' · ' + lbHard(x) : ''}</small>${pct ? `<span class="lb-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>` : ''}</span>
+    <span class="lb-val">${lbVal(x, kind)}</span></a></li>`; };
+// above: cuántos jugadores con puntos ya salen arriba (en el podio)
+const lbList = (rows, kind, max, above = 0) => { rows = [...rows]; const on = rows.filter(x => (kind === 'moons' ? x.moons : x.points) > 0), off = rows.filter(x => !((kind === 'moons' ? x.moons : x.points) > 0));
+  if (!rows.length) return '<div class="card empty">No se encontró ningún jugador.</div>';
+  return `<ol class="lb">${on.map((x, i) => lbRow(x, kind, max, i)).join('')}${off.length ? `${on.length || above ? `<li class="sep">Sin ${kind === 'moons' ? 'lunas' : 'puntos'} todavía · ${off.length}</li>` : ''}${off.map((x, i) => lbRow(x, kind, max, on.length + i)).join('')}` : ''}</ol>`; };
+const lbBoard = (p, kind) => { const on = kind === 'moons' ? p : p.filter(x => x.points > 0), max = on[0] ? (kind === 'moons' ? on[0].moons : on[0].points) : 0;
+  if (!p.length) return `<div class="card empty">${kind === 'moons' ? 'Todavía no hay jugadores con lunas. ¡Completa un nivel de la Lista + para ser el primero!' : 'Todavía no hay jugadores.'}</div>`;
+  const top = on.slice(0, 3), podium = top.length ? `<section class="podium n${top.length}" aria-label="Los 3 mejores">${[top[1], top[0], top[2]].filter(Boolean).map(x => `<a class="pod p${x.rank}" href="${prof(x.name)}" aria-label="Puesto ${x.rank}: ${esc(x.name)}">
+      <span class="pod-medal" aria-hidden="true">${['🥇', '🥈', '🥉'][x.rank - 1]}</span>${x.rank === 1 ? '<span class="pod-crown" aria-hidden="true">👑</span>' : ''}${avatar(x)}
+      <b class="pod-name">${esc(x.name)}</b>${x.title ? `<span class="tag title">${esc(x.title)}</span>` : ''}<span class="pod-val">${lbVal(x, kind)}</span>
+      <small class="pod-sub">${x.levels} ${x.levels === 1 ? 'nivel' : 'niveles'}</small>${lbHard(x) ? `<small class="pod-hard">${lbHard(x)}</small>` : ''}<span class="pod-step" aria-hidden="true">${x.rank}</span></a>`).join('')}</section>` : '';
+  return podium + lbList(p.filter(x => !top.includes(x)), kind, max, top.length); };
 // Selector entre páginas hermanas (Lista / Lista +, Puntos / Lunas)
 const switcher = (label, items, cur) => `<nav class="tabs" aria-label="${label}">${items.map(([h, t]) => `<a class="btn alt${h === cur ? ' on' : ''}" href="${h}"${h === cur ? ' aria-current="page"' : ''}>${t}</a>`).join('')}</nav>`;
 // Aviso flotante (se lee también con lector de pantalla)
@@ -698,6 +739,47 @@ const victorCard = v => `<div class="victor"><a href="${prof(v.user)}">${avatar(
   ${me?.role === 'admin' ? `<button class="sm alt" data-edv="${v.id}">Editar</button>` : ''}</div>`;
 
 // Ventana para que un admin edite un nivel ya publicado (de la Lista o de Community Levels)
+// Ventana para mover un nivel de puesto (Lista y Lista +), con vista previa de cómo queda
+function moveLevel(id) {
+  const l = levels.find(x => String(x.id) === String(id)); if (!l || me?.role !== 'admin') return;
+  const grp = levels.filter(x => !!x.plus === !!l.plus), max = grp.length, others = grp.filter(x => x.id !== l.id), name = x => `#${x.position} ${esc(x.name)}`;
+  const m = document.createElement('div'); m.className = 'modal';
+  m.innerHTML = `<form class="card mvbox" aria-labelledby="mvt"><h2 id="mvt">Mover nivel</h2>
+    <div class="mv-lv"><span class="mv-th" ${thumb(l)}></span><div><b>${esc(l.name)}</b><small>${l.plus ? 'Lista +' : 'Lista'} · ahora en el <b>#${l.position}</b> de ${max}</small></div></div>
+    <label for="mvp">Nuevo puesto</label>
+    <div class="mv-row"><button type="button" class="alt" data-d="-1" aria-label="Subir un puesto">▲ Subir</button><input id="mvp" name="ps" type="number" min="1" max="${max}" value="${l.position}" inputmode="numeric" required><button type="button" class="alt" data-d="1" aria-label="Bajar un puesto">▼ Bajar</button></div>
+    <div class="mv-quick"><button type="button" class="sm alt" data-to="1">⤒ Al #1</button><button type="button" class="sm alt" data-to="${max}">⤓ Al final</button></div>
+    <p class="mv-prev" aria-live="polite"></p>
+    <label class="ck"><input type="checkbox" name="an" checked> Avisar el cambio en Discord</label>
+    <div class="mv-acts"><button>Mover</button><button type="button" class="alt" id="cx">Cancelar</button></div><div class="msg"></div></form>`;
+  const f = m.querySelector('form'), inp = f.ps, prev = f.querySelector('.mv-prev'), btn = f.querySelector('.mv-acts button');
+  const clamp = v => Math.min(Math.max(parseInt(v) || 1, 1), max);
+  const draw = () => {
+    const n = clamp(inp.value), above = others[n - 2], below = others[n - 1];
+    btn.disabled = n === l.position;
+    if (n === l.position) { prev.innerHTML = 'Es su puesto actual. Elige otro puesto.'; return; }
+    const moved = n < l.position ? (below ? `⬇️ <b>${esc(below.name)}</b> baja al #${n + 1}` : '') : (above ? `⬆️ <b>${esc(above.name)}</b> sube al #${n - 1}` : '');
+    const pts = !l.plus ? ` · ${points(l.position)} → ${points(n)} pts` : '';
+    prev.innerHTML = `<b>${esc(l.name)}</b> ${n < l.position ? '⬆️ sube' : '⬇️ baja'} del #${l.position} al <b>#${n}</b>${pts}<br><small>${above ? `Debajo de ${name(above)}` : 'Será el primero'}${below ? ` · encima de ${name(below)}` : ' · al final de la lista'}</small>${moved ? `<br>${moved}` : ''}`;
+  };
+  const close = () => m.remove();
+  m.onclick = e => { if (e.target === m) close(); };
+  m.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+  f.querySelector('#cx').onclick = close;
+  f.querySelectorAll('[data-d]').forEach(b => b.onclick = () => { inp.value = clamp(clamp(inp.value) + +b.dataset.d); draw(); });
+  f.querySelectorAll('[data-to]').forEach(b => b.onclick = () => { inp.value = b.dataset.to; draw(); });
+  inp.oninput = draw; draw();
+  f.onsubmit = async e => {
+    e.preventDefault(); const n = clamp(inp.value), y = scrollY; btn.disabled = true;
+    try {
+      await api(`/levels/${l.id}/move`, 'PUT', { position: n, announce: f.an.checked }); close();
+      const msg = `"${l.name}" movido del #${l.position} al #${n}${f.an.checked ? ' y avisado en Discord' : ''}.`;
+      if (/admin/.test(location.hash)) AFLASH = msg; else toast(msg, true);
+      await route(); scrollTo(0, y);
+    } catch (er) { f.querySelector('.msg').textContent = er.message; btn.disabled = false; }
+  };
+  document.body.append(m); inp.focus(); inp.select();
+}
 function editLevel(kind, id) {
   const c = kind === 'c', src = c ? CL[id] : levels.find(l => String(l.id) === String(id));
   if (!src) return;
@@ -823,7 +905,7 @@ const views = {
     const l = levels.find(x => String(x.id) === id);
     if (!l) return app.innerHTML = '<h1>Nivel no encontrado</h1><a href="#/">Volver a la lista</a>';
     const vic = l.victors.filter(v => v.percent === 100), prog = l.victors.filter(v => v.percent < 100), full = vic.length;
-    app.innerHTML = `<a class="back" href="${l.plus ? '#/plus' : '#/'}">← ${l.plus ? 'Lista +' : 'Lista'}</a><h1>#${l.position} ${esc(l.name)}</h1><p class="sub">${l.plus ? `Lista + · 🌙 ${l.moons} ${l.moons === 1 ? 'luna' : 'lunas'} · <span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span>` : `${l.points} puntos`}</p>
+    app.innerHTML = `<a class="back" href="${l.plus ? '#/plus' : '#/'}">← ${l.plus ? 'Lista +' : 'Lista'}</a><h1>#${l.position} ${esc(l.name)}</h1>${me?.role === 'admin' ? `<div class="lv-admin"><button type="button" class="sm" data-mv="${l.id}">↕ Mover de puesto</button><button type="button" class="sm alt" data-edl="${l.id}">Editar nivel</button></div>` : ''}<p class="sub">${l.plus ? `Lista + · 🌙 ${l.moons} ${l.moons === 1 ? 'luna' : 'lunas'} · <span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span>` : `${l.points} puntos`}</p>
       ${ytId(l.video) ? `<iframe src="https://www.youtube.com/embed/${ytId(l.video)}" allowfullscreen title="Vídeo del nivel"></iframe>` : ''}
       <div class="card grid"><div class="stat"><span>Creador</span><b>${esc(l.creator)}</b></div><div class="stat"><span>ID del nivel</span><b>${esc(l.gdId) || '—'}</b></div>
       <div class="stat"><span>Completado por</span><b>${full} jugadores</b></div>${l.difficulty ? `<div class="stat"><span>Dificultad</span><b><span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span></b></div>` : ''}${l.difficulty === 'Extreme Demon' && l.aredlPos ? `<div class="stat"><span>Puesto en la AREDL</span><b>#${l.aredlPos}</b></div>` : ''}</div>
@@ -834,27 +916,23 @@ const views = {
   async moons() {
     let p;
     try { p = await api('/moons'); } catch (er) { return app.innerHTML = `<h1>Lunas</h1><p class="msg">${esc(er.message)}</p>`; }
-    app.innerHTML = `<h1>Jugadores</h1><p class="sub">Los jugadores con más lunas de la Lista +</p>
+    app.innerHTML = `<h1>Jugadores</h1><p class="sub">Los jugadores con más lunas 🌙 de la Lista +</p>
       ${switcher('Clasificaciones', [['#/leaderboard', 'Puntos'], ['#/moons', 'Lunas']], '#/moons')}
-      <div class="toolbar"><input id="q" placeholder="Buscar jugador" aria-label="Buscar jugador" autocomplete="off"></div><div id="res"></div>`;
-    const draw = () => {
-      const q = norm($('#q').value), rows = p.filter(x => norm(x.name).includes(q));
-      $('#res').innerHTML = `<div class="card"><table><tr><th>#</th><th>Jugador</th><th>Niveles</th><th>🌙 Lunas</th></tr>${rows.map(x => `<tr><td>${x.rank}</td><td><a class="pl" href="${prof(x.name)}">${avatar(x)}${esc(x.name)}</a> ${x.title ? `<span class="tag title">${esc(x.title)}</span>` : ''}</td><td>${x.levels}</td><td>${x.moons}</td></tr>`).join('') || '<tr><td colspan="4">Todavía no hay jugadores con lunas.</td></tr>'}</table></div>`;
-    };
+      ${lbStats(p, 'moons')}<div class="toolbar"><input id="q" type="search" placeholder="Buscar jugador" aria-label="Buscar jugador" autocomplete="off"></div><div id="res"></div>`;
+    const draw = () => { const q = norm($('#q').value); $('#res').innerHTML = q ? lbList(p.filter(x => norm(x.name).includes(q)), 'moons', p[0]?.moons) : lbBoard(p, 'moons'); };
     $('#q').oninput = draw; draw();
   },
   async leaderboard() {
     const p = await api('/leaderboard');
-    app.innerHTML = `<h1>Jugadores</h1><p class="sub">Todos los jugadores de la página. Los que aún no tienen puntos aparecen al final.</p>
+    app.innerHTML = `<h1>Jugadores</h1><p class="sub">La clasificación por puntos de la Lista. Los jugadores sin puntos aparecen al final.</p>
       ${switcher('Clasificaciones', [['#/leaderboard', 'Puntos'], ['#/moons', 'Lunas']], '#/leaderboard')}
-      <div class="toolbar"><input id="q" placeholder="Buscar jugador o perfil" aria-label="Buscar jugador" autocomplete="off"></div><div id="res"></div>`;
-    const row = x => `<tr${x.points > 0 ? '' : ' class="off"'}><td>${x.rank ?? '—'}</td>`;
-    const table = rows => { rows = [...rows].sort((a, b) => (b.points > 0) - (a.points > 0)); const k = rows.findIndex(x => !(x.points > 0)); return `<div class="card"><table><tr><th>#</th><th>Jugador</th><th>Niveles</th><th>Puntos</th></tr>${rows.map((x, i) => `${i === k && i > 0 ? `<tr class="sep"><td colspan="4">Sin puntos todavía · ${rows.length - k}</td></tr>` : ''}${row(x)}<td><a class="pl" href="${prof(x.name)}">${avatar(x)}${esc(x.name)}</a> ${x.title ? `<span class="tag title">${esc(x.title)}</span>` : ''}</td><td>${x.levels}</td><td>${x.points}</td></tr>`).join('') || '<tr><td colspan="4">No se encontró ningún perfil.</td></tr>'}</table></div>`; };
+      ${lbStats(p, 'pts')}<div class="toolbar"><input id="q" type="search" placeholder="Buscar jugador o perfil" aria-label="Buscar jugador" autocomplete="off"></div><div id="res"></div>`;
+    const lead = p.find(x => x.points > 0)?.points || 0;
     let t;
     const draw = async () => {
       const q = $('#q').value.trim();
-      if (!q) { $('#res').innerHTML = table(p); return; }
-      try { const r = await api('/search/' + enc(q)); if ($('#q').value.trim() === q) $('#res').innerHTML = table(r); } catch (er) { $('#res').innerHTML = `<p class="msg">${esc(er.message)}</p>`; }
+      if (!q) { $('#res').innerHTML = lbBoard(p, 'pts'); return; }
+      try { const r = await api('/search/' + enc(q)); if ($('#q').value.trim() === q) $('#res').innerHTML = lbList(r, 'pts', lead); } catch (er) { $('#res').innerHTML = `<p class="msg">${esc(er.message)}</p>`; }
     };
     $('#q').oninput = () => { clearTimeout(t); t = setTimeout(draw, 250); };
     $('#q').onkeydown = async e => { if (e.key === 'Enter' && $('#q').value.trim()) { const r = await api('/search/' + enc($('#q').value.trim())); if (r[0]) location.hash = prof(r[0].name); } };
@@ -1429,7 +1507,7 @@ const views = {
       review: reviewPanel,
       support: `<div class="card it dmcard"><span>✉ <b>Mensajes a los admins</b> · ${dmu.team ? `<span class="cnt">${dmu.team}</span> sin leer` : 'nada sin leer'}</span><a class="btn sm" href="#/messages">Abrir bandeja</a></div>${head('Reportes pendientes', rpend.length)}${rpend.map(repItem).join('') || empty('No hay reportes pendientes.')}${head('Mensajes de usuarios', minbox.length)}${minbox.map(msgItem).join('') || empty('No hay mensajes pendientes.')}`,
       bans: `${head('Baneos')}${fBan}${head('Baneos activos', bans.length)}<ul class="bans">${bans.map(b => `<li class="ban"><span><b>${esc(b.profiles?.username)}</b> · ${b.ends_at ? 'hasta ' + fmt(b.ends_at) : 'permanente'} · ${esc(b.reason)}</span><button class="sm alt" data-unban="${b.id}" aria-label="Quitar baneo a ${esc(b.profiles?.username)}">Quitar baneo</button></li>`).join('')}</ul>${bans.length ? '' : empty('No hay baneos activos.')}`,
-      list: `<div class="two"><section>${head('Añadir un nivel a la Lista')}${fLevel}</section><section>${head('Añadir jugador a un nivel')}${fPlayer('pl', main, 'Añadir jugador a un nivel de la Lista')}</section></div><div class="card arsync"><div><b>${AREDL_ICON} Extreme demons y AREDL</b><p class="hint">Busca en la AREDL los niveles de la Lista: los que estén ahí se marcan como <b>Extreme Demon</b> (con su cara) y se guarda su puesto en la AREDL. No cambia el orden de tu lista.</p></div><button type="button" class="sm alt" id="arsync">Actualizar con la AREDL</button></div>${manage('m-list', 'Gestionar lista', main)}`,
+      list: `<div class="two"><section>${head('Añadir un nivel a la Lista')}${fLevel}</section><section>${head('Añadir jugador a un nivel')}${fPlayer('pl', main, 'Añadir jugador a un nivel de la Lista')}</section></div><div class="card arsync"><div><b>${AREDL_ICON} Caras de dificultad con la AREDL</b><p class="hint">Los niveles de la Lista que están en la AREDL llevan la cara de <b>Extreme Demon</b> (y su puesto en la AREDL); los demás, la de <b>Insane Demon</b>. Se revisa sola cada vez que abres el panel; este botón lo hace al momento. No cambia el orden de tu Lista.</p></div><button type="button" class="sm alt" id="arsync">Actualizar con la AREDL</button></div>${manage('m-list', 'Gestionar lista', main)}`,
       plus: `<div class="two"><section>${head('Añadir un nivel a la Lista +')}${fLevelPlus}</section><section>${head('Añadir jugador a la Lista +')}${fPlayer('pp', plus, 'Añadir jugador a un nivel de la Lista +')}</section></div>${manage('m-plus', 'Gestionar Lista +', plus)}`,
       community: `${head('Añadir un nivel de la comunidad')}${fComm}`
     };
@@ -1477,6 +1555,10 @@ const views = {
       } catch (er) { box.innerHTML = retry(esc(er.message), 'bad'); }
     };
     adm.querySelectorAll('.rv-aredl').forEach(b => arPanel(b));
+    if (!AUTO_AR && main.length) { AUTO_AR = true; // revisa en segundo plano que todos los niveles de la Lista tengan su cara (Extreme / Insane)
+      aredlAll().then(L => { const items = aredlPlan(L, main); if (!items.length) return;
+        return api('/levels/0/aredl', 'PUT', { items }).then(async () => { levels = await api('/levels'); if ($('#admsg')) flash('Caras de dificultad al día: ' + planMsg(items), true); }); }).catch(() => { AUTO_AR = false; });
+    }
     adm.addEventListener('click', async e => {
       const b = e.target.closest('[data-arq],[data-arok],#arfill,#arsync'); if (!b) return;
       if (b.dataset.arq !== undefined) { const box = b.closest('.rv-aredl'); return arPanel(box, box.querySelector('[data-arq-in]').value.trim()); }
@@ -1502,9 +1584,9 @@ const views = {
       if (b.id === 'arsync') {
         b.disabled = true; const t = b.textContent; b.textContent = 'Buscando…';
         try {
-          const L = await aredlAll(), items = main.map(l => ({ l, h: aredlMatch(L, l.name, l.gdId) })).filter(x => x.h && (x.l.difficulty !== 'Extreme Demon' || x.l.aredlPos !== x.h.position)).map(x => ({ id: x.l.id, aredlPos: x.h.position }));
-          if (!items.length) { flash('Todo al día: los extreme demons de la Lista ya tienen su dificultad y su puesto AREDL.', true); return; }
-          run(() => api('/levels/0/aredl', 'PUT', { items }), `${items.length} ${items.length === 1 ? 'nivel actualizado' : 'niveles actualizados'} con la AREDL.`);
+          const items = aredlPlan(await aredlAll(), main);
+          if (!items.length) { flash('Todo al día: todos los niveles de la Lista ya tienen su cara de dificultad y su puesto AREDL.', true); return; }
+          run(() => api('/levels/0/aredl', 'PUT', { items }), planMsg(items));
         } catch (er) { flash(er.message); } finally { b.disabled = false; b.textContent = t; }
       }
     });
@@ -1563,7 +1645,6 @@ const views = {
       if (b.dataset.unban) return run(() => api('/bans/' + b.dataset.unban, 'PUT'), 'Baneo quitado.', put(`/bans/${b.dataset.unban}/restore`));
       if (b.dataset.rm) { if (await confirmBox('¿Quitar a este jugador del nivel?', 'Quitar')) run(() => api('/records/' + b.dataset.rm, 'DELETE'), 'Jugador quitado.'); return; }
       if (b.dataset.del) { if (await confirmBox('¿Eliminar este nivel? También se borrarán sus victors.', 'Eliminar')) run(() => api('/levels/' + b.dataset.del, 'DELETE'), 'Nivel eliminado.'); return; }
-      if (b.dataset.mv) { const p = prompt('Nueva posición:'); if (p) run(() => api(`/levels/${b.dataset.mv}/move`, 'PUT', { position: +p }), 'Nivel movido.'); return; }
       if (b.id === 'adx') return setAdmin(false);
     };
     adm.onsubmit = e => {
@@ -1614,7 +1695,8 @@ app.addEventListener('click', async e => {
     catch (er) { w.disabled = false; toast(er.message); }
     return;
   }
-  const b = e.target.closest('[data-edv],[data-edl],[data-edc]'); if (!b) return;
+  const b = e.target.closest('[data-edv],[data-edl],[data-edc],[data-mv]'); if (!b) return;
+  if (b.dataset.mv) return moveLevel(b.dataset.mv);
   if (b.dataset.edv) editVictor(+b.dataset.edv); else editLevel(b.dataset.edl ? 'l' : 'c', b.dataset.edl || b.dataset.edc);
 });
 
