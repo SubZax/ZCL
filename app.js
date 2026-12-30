@@ -552,21 +552,34 @@ const aKey = s => norm(s).replace(/[^a-z0-9]/g, '');
 const aredlAll = () => AREDL_P ||= fetch(`${AREDL_API}/levels`).then(r => { if (!r.ok) throw new Error(); return r.json(); })
   .then(j => { if (!Array.isArray(j)) throw new Error(); return j; })
   .catch(() => { AREDL_P = null; throw new Error('No se pudo conectar con la AREDL. Inténtalo de nuevo en un momento.'); });
-// Busca un nivel: por ID de Geometry Dash si lo hay; si no, por nombre
-const aredlMatch = (L, name, gd) => gd ? L.find(x => String(x.level_id) === String(gd)) || null : L.find(x => aKey(x.name) === aKey(name)) || null;
-const aredlFind = async (name, gd) => { const L = await aredlAll(), q = String(name || '').trim(); return (/^\d{3,12}$/.test(q) && aredlMatch(L, '', q)) || aredlMatch(L, q, gd) || (gd ? aredlMatch(L, q, '') : null); };
+// Busca un nivel: primero por ID de Geometry Dash y, si no coincide, por nombre.
+// Ojo: en la AREDL algunos niveles salen dos veces con el mismo ID (versión Solo y versión 2P); entonces decide el nombre.
+const aredlMatch = (L, name, gd) => {
+  if (gd) {
+    const c = L.filter(x => String(x.level_id) === String(gd));
+    if (c.length === 1) return c[0];
+    if (c.length > 1) return c.find(x => aKey(x.name) === aKey(name)) || c.find(x => !!x.two_player === /2p/i.test(name || '')) || c[0];
+  }
+  return name ? L.find(x => aKey(x.name) === aKey(name)) || null : null;
+};
+const aredlFind = async (name, gd) => { const L = await aredlAll(), q = String(name || '').trim(); return /^\d{3,12}$/.test(q) ? aredlMatch(L, '', q) : aredlMatch(L, q, gd); };
 const aredlInfo = async hit => { // creador (publisher), vídeo showcase (verificación) y verifier
   const d = await fetch(`${AREDL_API}/levels/${hit.id}`).then(r => r.ok ? r.json() : {}).catch(() => ({}));
   const v = (d.verifications || []).find(x => x.video_url && !x.hide_video);
   return { name: hit.name, gdId: String(hit.level_id || ''), aredl: hit.position, legacy: hit.status === 'Legacy', creator: d.publisher?.global_name || '', video: v?.video_url || '', verifier: v?.submitted_by?.global_name || '' };
 };
-// Posición en nuestra Lista: justo debajo del último nivel que es más difícil en la AREDL
+// Posición en nuestra Lista: compara con TODOS los niveles de la Lista que están en la AREDL y elige el hueco
+// que menos rompe su orden (cuenta los más fáciles que quedarían encima y los más difíciles que quedarían debajo).
+// Así, si la Lista no sigue la AREDL al pie de la letra, un nivel fuera de orden no arrastra a los demás.
 const aredlSpot = async (aredlPos, main) => {
-  const L = await aredlAll(), posOf = l => aredlMatch(L, l.name, l.gdId)?.position ?? l.aredlPos ?? null;
-  let idx = 0, above = null;
-  main.forEach((l, i) => { const p = posOf(l); if (p != null && p < aredlPos) { idx = i + 1; above = { l, p }; } });
-  const below = main[idx];
-  return { position: idx + 1, above, below: below ? { l: below, p: posOf(below) } : null };
+  const L = await aredlAll(), ps = main.map(l => aredlMatch(L, l.name, l.gdId)?.position ?? null);
+  let easierAbove = 0, harderBelow = ps.filter(p => p != null && p < aredlPos).length, best = 0, bestCost = Infinity;
+  for (let k = 0; k <= main.length; k++) {
+    const cost = easierAbove + harderBelow; if (cost < bestCost) { bestCost = cost; best = k; }
+    const p = ps[k]; if (p != null) { if (p > aredlPos) easierAbove++; else if (p < aredlPos) harderBelow--; }
+  }
+  const nb = i => main[i] ? { l: main[i], p: ps[i] } : null;
+  return { position: best + 1, above: nb(best - 1), below: nb(best) };
 };
 const AREDL_ICON = '<svg class="aric" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M3 20h18v2H3zM5 18l2-9 5 4 5-4 2 9z"/><circle cx="12" cy="5" r="2.2" fill="currentColor"/></svg>';
 const isNew = l => l.added && Date.now() - new Date(l.added) < 7 * 864e5; // añadido hace menos de 7 días
