@@ -134,13 +134,13 @@ const loadDB = async () => {
 const lv = l => ({ id: l.id, name: l.name, creator: l.creator || '', gdId: l.gd_id || '', video: l.video || '', aredlPos: l.aredl_pos || null, added: l.created_at || null });
 const board = db => {
   const meta = Object.fromEntries(db.meta.map(m => [m.key, m])), t = {}, get = (n, av) => (t[norm(n)] ||= { name: n, avatar: av || '', levelPts: 0, moons: 0, levels: [], plusLevels: [], progress: [] });
-  const group = flag => db.levels.filter(l => !!l.plus === flag);
-  group(false).forEach((l, i) => db.records.filter(r => r.level_id === l.id).forEach(r => {
-    const p = get(r.player, r.avatar_url), e = { id: l.id, name: l.name, position: i + 1, percent: r.percent, points: r.percent === 100 ? points(i + 1) : 0, video: r.video || '', lvideo: l.video || '', rid: r.id, difficulty: l.difficulty || '' };
+  const group = flag => db.levels.filter(l => !!l.plus === flag), rank = unifiedRank(db.levels);
+  group(false).forEach(l => db.records.filter(r => r.level_id === l.id).forEach(r => {
+    const p = get(r.player, r.avatar_url), e = { id: l.id, name: l.name, position: rank.get(l.id), percent: r.percent, points: r.percent === 100 ? points(l.score_pos) : 0, video: r.video || '', lvideo: l.video || '', rid: r.id, difficulty: l.difficulty || '' };
     if (r.percent === 100) { p.levels.push(e); p.levelPts += e.points; } else p.progress.push(e); // solo el 100% da puntos
   }));
-  group(true).forEach((l, i) => db.records.filter(r => r.level_id === l.id).forEach(r => { // Lista +: da lunas, no puntos
-    const p = get(r.player, r.avatar_url), mo = r.percent === 100 ? (MOONS[l.difficulty] || 0) : 0, e = { id: l.id, name: l.name, position: i + 1, percent: r.percent, moons: mo, plus: true, video: r.video || '', lvideo: l.video || '', difficulty: l.difficulty || '', rid: r.id };
+  group(true).forEach(l => db.records.filter(r => r.level_id === l.id).forEach(r => { // Lista +: da lunas, no puntos
+    const p = get(r.player, r.avatar_url), mo = r.percent === 100 ? (MOONS[l.difficulty] || 0) : 0, e = { id: l.id, name: l.name, position: rank.get(l.id), percent: r.percent, moons: mo, plus: true, video: r.video || '', lvideo: l.video || '', difficulty: l.difficulty || '', rid: r.id };
     if (r.percent === 100) { p.plusLevels.push(e); p.moons += mo; } else p.progress.push(e);
   }));
   return Object.entries(t).map(([k, p]) => {
@@ -164,6 +164,16 @@ const clv = b => {
   return { name, creator, gd, video, difficulty: b.difficulty, by: String(b.by || '') };
 };
 const order = async ids => rest('rpc/set_level_order', { method: 'POST', body: { ids } });
+// Lista unificada: primero los niveles principales y después la Lista +, cada grupo ordenado por pos.
+// lo = primer índice del grupo indicado; end = índice posterior al último de ese grupo.
+const unified = (levels, plus) => {
+  const byPos = a => [...a].sort((x, y) => x.pos - y.pos || x.id - y.id);
+  const main = byPos(levels.filter(l => !l.plus)), extra = byPos(levels.filter(l => l.plus));
+  const lo = plus ? main.length : 0, group = plus ? extra : main;
+  return { ids: [...main, ...extra].map(l => l.id), lo, end: lo + group.length };
+};
+// puesto visible (1..N) de cada nivel en la lista unificada; coincide con pos mientras no haya huecos
+const unifiedRank = levels => new Map(unified(levels, false).ids.map((id, i) => [id, i + 1]));
 const review = (table, extra) => A(async x => {
   const { action, note = '', levelId } = x.body, [s] = await rest(`${table}?select=*,profiles!user_id(username)&id=eq.${x.id}`);
   if (!s) throw new Error('Envío no encontrado.');
@@ -251,11 +261,11 @@ const H = {
   'PUT dms': x => x.body.ids?.length ? rest(`dms?id=in.(${x.body.ids.map(Number).join(',')})&read_at=is.null`, { method: 'PATCH', headers: min, body: { read_at: new Date().toISOString() } }) : null,
   'DELETE dms': async x => { need(); const d = await rest(`dms?id=eq.${+x.id}&sender_id=eq.${me.id}`, { method: 'DELETE', headers: rep }); if (!d?.length) throw new Error('No se pudo eliminar el mensaje.'); return { ok: true }; },
   'GET users': async x => { const [u] = await rest(`profiles?select=id,username,avatar_url&username_lc=eq.${enc(x.key)}`); if (!u) throw new Error('No existe ningún usuario con ese nombre.'); return u; },
-  'GET levels': async () => { // todos los niveles; cada lista (normal y +) tiene su propia numeración
-    const db = await loadDB(), idx = { false: 0, true: 0 };
+  'GET levels': async () => { // todos los niveles con la posición unificada (principal, después Lista +)
+    const db = await loadDB(), rank = unifiedRank(db.levels);
     return db.levels.map(l => {
-      const k = !!l.plus, pos = ++idx[k];
-      return { ...lv(l), plus: k, difficulty: l.difficulty || '', position: pos, points: k ? 0 : points(pos), moons: k ? (MOONS[l.difficulty] || 0) : 0,
+      const k = !!l.plus;
+      return { ...lv(l), plus: k, difficulty: l.difficulty || '', position: rank.get(l.id), points: k ? 0 : points(l.score_pos), moons: k ? (MOONS[l.difficulty] || 0) : 0,
         victors: db.records.filter(r => r.level_id === l.id).map(r => ({ id: r.id, user: r.player, video: r.video || '', percent: r.percent, avatar: r.avatar_url || '' })).sort((a, b) => b.percent - a.percent) };
     });
   },
@@ -388,9 +398,10 @@ const H = {
     if (!plus && !diff) { // sin dificultad: si está en la AREDL es Extreme Demon; si no, Insane Demon (si la AREDL no responde, se queda vacío)
       try { const h = await Promise.race([aredlFind(name, gdId), new Promise((_, no) => setTimeout(no, 6000))]); diff = h ? 'Extreme Demon' : 'Insane Demon'; if (h) ap = h.position; } catch {}
     }
-    inv(); const db = await loadDB(), group = db.levels.filter(l => !!l.plus === !!plus);
-    const [row] = await rest('levels', { method: 'POST', headers: { Prefer: 'return=representation' }, body: { name, creator, gd_id: String(gdId).replace(/\D/g, ''), video, plus: !!plus, difficulty: diff, pos: group.length + 1, ...(diff === 'Extreme Demon' && ap ? { aredl_pos: ap } : {}) } });
-    const ids = group.map(l => l.id); ids.splice(Math.min(Math.max((parseInt(position) || ids.length + 1) - 1, 0), ids.length), 0, row.id);
+    inv(); const db = await loadDB(), { ids, lo, end } = unified(db.levels, !!plus);
+    const p = parseInt(position), idx = p > 0 ? Math.min(Math.max(p - 1, lo), end) : end; // posición unificada; vacío = al final de su lista
+    const [row] = await rest('levels', { method: 'POST', headers: { Prefer: 'return=representation' }, body: { name, creator, gd_id: String(gdId).replace(/\D/g, ''), video, plus: !!plus, difficulty: diff, pos: Math.max(0, ...db.levels.map(l => l.pos)) + 1, ...(diff === 'Extreme Demon' && ap ? { aredl_pos: ap } : {}) } });
+    ids.splice(idx, 0, row.id);
     await order(ids);
     try { await rest('rpc/announce_level', { method: 'POST', body: { p_id: row.id } }); } catch {} // anuncio en Discord (si está configurado)
     inv(); return { ok: true, id: row.id };
@@ -471,10 +482,12 @@ const H = {
     return { ok: true };
   },
   'PUT levels/move': A(async x => {
-    inv(); const all = (await loadDB()).levels, cur = all.find(v => String(v.id) === x.id), ids = all.filter(l => cur && !!l.plus === !!cur.plus).map(l => l.id), i = ids.findIndex(v => String(v) === x.id);
-    if (i < 0) throw new Error('Nivel no encontrado.');
-    const [id] = ids.splice(i, 1); ids.splice(Math.min(Math.max((parseInt(x.body.position) || 1) - 1, 0), ids.length), 0, id);
-    const from = i + 1, to = ids.indexOf(id) + 1;
+    inv(); const db = await loadDB(), cur = db.levels.find(v => String(v.id) === x.id);
+    if (!cur) throw new Error('Nivel no encontrado.');
+    const { ids, lo, end } = unified(db.levels, !!cur.plus), i = ids.indexOf(cur.id), p = parseInt(x.body.position) || 1;
+    const t = Math.min(Math.max(p - 1, lo), end - 1); // destino dentro de su propia lista (principal o Lista +)
+    const [id] = ids.splice(i, 1); ids.splice(t, 0, id);
+    const from = i - lo + 1, to = t - lo + 1; // puesto dentro de su lista (el aviso de Discord usa el mismo criterio que antes)
     if (to === from) return { ok: true, from, to };
     await order(ids);
     if (x.body.announce) { try { await rest('rpc/announce_move', { method: 'POST', body: { p_id: +id, p_from: from } }); } catch {} } // aviso en Discord (si está configurado)
@@ -742,24 +755,27 @@ const victorCard = v => `<div class="victor"><a href="${prof(v.user)}">${avatar(
 // Ventana para mover un nivel de puesto (Lista y Lista +), con vista previa de cómo queda
 function moveLevel(id) {
   const l = levels.find(x => String(x.id) === String(id)); if (!l || me?.role !== 'admin') return;
-  const grp = levels.filter(x => !!x.plus === !!l.plus), max = grp.length, others = grp.filter(x => x.id !== l.id), name = x => `#${x.position} ${esc(x.name)}`;
+  const grp = levels.filter(x => !!x.plus === !!l.plus), lo = Math.min(...grp.map(x => x.position)), max = Math.max(...grp.map(x => x.position)), others = grp.filter(x => x.id !== l.id).sort((a, b) => a.position - b.position), name = x => `#${x.position} ${esc(x.name)}`;
+  const isEI = x => x.difficulty === 'Extreme Demon' || x.difficulty === 'Insane Demon';
+  // puntos de l si quedara en el puesto n: su rango entre Extreme e Insane en ese lugar
+  const scoreAt = n => { if (l.plus || !isEI(l)) return null; const arr = others.slice(); arr.splice(n - lo, 0, l); return 1 + arr.slice(0, n - lo).filter(isEI).length; };
   const m = document.createElement('div'); m.className = 'modal';
   m.innerHTML = `<form class="card mvbox" aria-labelledby="mvt"><h2 id="mvt">Mover nivel</h2>
-    <div class="mv-lv"><span class="mv-th" ${thumb(l)}></span><div><b>${esc(l.name)}</b><small>${l.plus ? 'Lista +' : 'Lista'} · ahora en el <b>#${l.position}</b> de ${max}</small></div></div>
+    <div class="mv-lv"><span class="mv-th" ${thumb(l)}></span><div><b>${esc(l.name)}</b><small>${l.plus ? 'Lista +' : 'Lista'} · ahora en el <b>#${l.position}</b> (rango #${lo}–#${max})</small></div></div>
     <label for="mvp">Nuevo puesto</label>
-    <div class="mv-row"><button type="button" class="alt" data-d="-1" aria-label="Subir un puesto">▲ Subir</button><input id="mvp" name="ps" type="number" min="1" max="${max}" value="${l.position}" inputmode="numeric" required><button type="button" class="alt" data-d="1" aria-label="Bajar un puesto">▼ Bajar</button></div>
-    <div class="mv-quick"><button type="button" class="sm alt" data-to="1">⤒ Al #1</button><button type="button" class="sm alt" data-to="${max}">⤓ Al final</button></div>
+    <div class="mv-row"><button type="button" class="alt" data-d="-1" aria-label="Subir un puesto">▲ Subir</button><input id="mvp" name="ps" type="number" min="${lo}" max="${max}" value="${l.position}" inputmode="numeric" required><button type="button" class="alt" data-d="1" aria-label="Bajar un puesto">▼ Bajar</button></div>
+    <div class="mv-quick"><button type="button" class="sm alt" data-to="${lo}">⤒ Al #${lo}</button><button type="button" class="sm alt" data-to="${max}">⤓ Al final</button></div>
     <p class="mv-prev" aria-live="polite"></p>
     <label class="ck"><input type="checkbox" name="an" checked> Avisar el cambio en Discord</label>
     <div class="mv-acts"><button>Mover</button><button type="button" class="alt" id="cx">Cancelar</button></div><div class="msg"></div></form>`;
   const f = m.querySelector('form'), inp = f.ps, prev = f.querySelector('.mv-prev'), btn = f.querySelector('.mv-acts button');
-  const clamp = v => Math.min(Math.max(parseInt(v) || 1, 1), max);
+  const clamp = v => Math.min(Math.max(parseInt(v) || lo, lo), max);
   const draw = () => {
-    const n = clamp(inp.value), above = others[n - 2], below = others[n - 1];
+    const n = clamp(inp.value), above = others[n - lo - 1], below = others[n - lo];
     btn.disabled = n === l.position;
     if (n === l.position) { prev.innerHTML = 'Es su puesto actual. Elige otro puesto.'; return; }
     const moved = n < l.position ? (below ? `⬇️ <b>${esc(below.name)}</b> baja al #${n + 1}` : '') : (above ? `⬆️ <b>${esc(above.name)}</b> sube al #${n - 1}` : '');
-    const pts = !l.plus ? ` · ${points(l.position)} → ${points(n)} pts` : '';
+    const pts = !l.plus && isEI(l) ? ` · ${l.points} → ${points(scoreAt(n))} pts` : '';
     prev.innerHTML = `<b>${esc(l.name)}</b> ${n < l.position ? '⬆️ sube' : '⬇️ baja'} del #${l.position} al <b>#${n}</b>${pts}<br><small>${above ? `Debajo de ${name(above)}` : 'Será el primero'}${below ? ` · encima de ${name(below)}` : ' · al final de la lista'}</small>${moved ? `<br>${moved}` : ''}`;
   };
   const close = () => m.remove();
@@ -883,7 +899,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('keydown', e => { const mo = $('#more'); if (e.key === 'Escape' && mo && !mo.hidden) { mo.hidden = true; document.body.classList.remove('more-open'); $('#morebtn')?.setAttribute('aria-expanded', 'false'); $('#morebtn')?.focus(); } });
 
-let RF = 'all', LT = 'login', LSENT = null, AT = 'review', AFLASH = '', AUNDO = null, CT = 'all', SUBT = 'rec', SUPT = 'rep', MSUB = 'chat', SUPPRE = '', MPOLL = 0, UNREAD = { mine: 0, team: 0, total: 0 }; // CT: pestaña de Community Levels (Todos / Likes / Favoritos) // pestaña activa y mensaje del panel de admin
+let MDIFF = '', RF = 'all', LT = 'login', LSENT = null, AT = 'review', AFLASH = '', AUNDO = null, CT = 'all', SUBT = 'rec', SUPT = 'rep', MSUB = 'chat', SUPPRE = '', MPOLL = 0, UNREAD = { mine: 0, team: 0, total: 0 }; // CT: pestaña de Community Levels (Todos / Likes / Favoritos) // pestaña activa y mensaje del panel de admin
 async function listPage(plus) {
   const all = levels.filter(l => !!l.plus === plus);
   const guide = !plus && opt('howto', '1') === '1' ? `<section class="howto card" aria-labelledby="howto-t"><div class="howto-top"><h2 id="howto-t">¿Cómo funciona?</h2><button type="button" class="ghostx" id="howx" aria-label="Ocultar esta guía">✕</button></div>
@@ -1479,11 +1495,11 @@ const views = {
     const dif = list => `<select name="df">${list.map(d => `<option>${d}</option>`).join('')}</select>`;
     const fLevel = `<form class="card af" id="nl" aria-label="Añadir un nivel a la Lista"><div class="arbox"><button type="button" class="sm alt" id="arfill">${AREDL_ICON} Auto-rellenar con la AREDL</button><small>Solo extreme demons: escribe el nombre o el ID y pulsa el botón.</small><p class="arhint" id="arhint" role="status"></p></div>
       ${fl('Nombre', '<input name="nm" required maxlength="60">')}${fl('Posición (vacío = al final)', '<input name="ps" type="number" min="1">')}${fl('Creador', '<input name="cr" maxlength="60">')}${fl('ID en Geometry Dash', '<input name="gd" inputmode="numeric">')}${fl('Dificultad', `<select name="df"><option value="">Sin dificultad</option>${DEMONS.map(d => `<option>${d}</option>`).join('')}</select>`)}${fl('Vídeo (YouTube)', '<input name="vd">')}<input type="hidden" name="ap"><button>Añadir nivel</button></form>`;
-    const fLevelPlus = `<form class="card af" id="np" aria-label="Añadir un nivel a la Lista +">${fl('Nombre', '<input name="nm" required maxlength="60">')}${fl('Posición (vacío = al final)', '<input name="ps" type="number" min="1">')}${fl('Creador', '<input name="cr" maxlength="60">')}${fl('ID en Geometry Dash', '<input name="gd" inputmode="numeric">')}${fl('Dificultad', dif(PLUS_DIFFS))}${fl('Vídeo (YouTube)', '<input name="vd">')}<button>Añadir nivel</button></form>`;
+    const fLevelPlus = `<form class="card af" id="np" aria-label="Añadir un nivel a la Lista +">${fl('Nombre', '<input name="nm" required maxlength="60">')}${fl('Posición en la Lista unificada (vacío = al final)', '<input name="ps" type="number" min="1">')}${fl('Creador', '<input name="cr" maxlength="60">')}${fl('ID en Geometry Dash', '<input name="gd" inputmode="numeric">')}${fl('Dificultad', dif(PLUS_DIFFS))}${fl('Vídeo (YouTube)', '<input name="vd">')}<button>Añadir nivel</button></form>`;
     const fPlayer = (id, list, label) => `<form class="card af" id="${id}" aria-label="${label}">${fl('Nivel', `<select name="lv" required>${opts(list) || '<option value="">(todavía no hay niveles)</option>'}</select>`)}${fl('Jugador', '<input name="us" required maxlength="30">')}${fl('Porcentaje', '<input name="pc" type="number" min="1" max="100" value="100" required>')}${fl('Vídeo (opcional)', '<input name="vd" placeholder="https://...">')}<button>Añadir jugador</button></form>`;
     const fComm = `<form class="card af" id="nc" aria-label="Añadir un nivel de la comunidad">${fl('Nombre', '<input name="nm" required maxlength="60">')}${fl('Creador', '<input name="cr" required maxlength="60">')}${fl('ID en Geometry Dash', '<input name="gd" inputmode="numeric" required>')}${fl('Dificultad', dif(DIFFS))}${fl('Vídeo de YouTube (opcional)', '<input name="vd" placeholder="https://youtube.com/...">')}${fl('Enviado por (opcional)', '<input name="by" placeholder="Nombre de perfil">')}<button>Añadir nivel</button></form>`;
     const fBan = `<form class="card af" id="bn" aria-label="Banear a un usuario">${fl('Usuario (nombre de perfil)', '<input name="us" required>')}${fl('Duración', '<select name="h"><option value="1">1 hora</option><option value="24">1 día</option><option value="168">7 días</option><option value="720">30 días</option><option value="">Permanente</option></select>')}${fl('Razón', '<input name="rs" required maxlength="300">')}<button>Banear</button></form>`;
-    const mrow = l => `<div class="mrow" data-q="${esc((l.name + ' ' + l.creator + ' ' + l.gdId).toLowerCase())}">
+    const mrow = l => `<div class="mrow" data-d="${esc(l.difficulty || '')}" data-q="${esc((l.name + ' ' + l.creator + ' ' + l.gdId).toLowerCase())}">
       <a class="m-th" ${thumb(l)} href="#/level/${l.id}" aria-label="Abrir ${esc(l.name)}"><span class="lvl-pos">#${l.position}</span></a>
       <div class="m-info"><a class="m-name" href="#/level/${l.id}">${esc(l.name)}</a><small>por ${esc(l.creator) || '—'} · ID ${esc(l.gdId) || '—'} · ${l.plus ? '🌙 ' + l.moons : l.points + ' pts'}${l.difficulty ? ` <span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span>` : ''}${l.difficulty === 'Extreme Demon' && l.aredlPos ? ` · AREDL #${l.aredlPos}` : ''}</small></div>
       <div class="m-act"><button class="sm alt" data-edl="${l.id}" aria-label="Editar ${esc(l.name)}">Editar</button><button class="sm" data-mv="${l.id}" aria-label="Mover ${esc(l.name)}">Mover</button><button class="sm ghost" data-del="${l.id}" aria-label="Eliminar ${esc(l.name)}">Eliminar</button></div>
@@ -1502,16 +1518,17 @@ const views = {
       ${hsec('Reportes revisados', H2.reps.map(x => hrow('Reporte', `<b>${esc(x.reported_name)}</b> <span class="tag reason">${esc(x.reason)}</span> ${htag(x.status)}<small>de ${esc(x.profiles?.username)}${when(x)}</small>`, `/reports/${x.id}/revert`)))}
       ${hsec('Mensajes atendidos', H2.msgs.map(x => hrow('Mensaje', `<b>${esc(x.subject)}</b> de ${user(x.profiles?.username)} ${htag(x.status)}<small>${x.reply ? 'Respuesta: ' + esc(x.reply) : ''}${when(x)}</small>`, `/messages/${x.id}/revert`, 'Revertir', x.status === 'read' ? 'Vuelve a quedar sin leer' : 'Se reabre y se borra la respuesta')))}
       ${hsec('Baneos quitados', H2.bans.map(x => hrow('Baneo', `<b>${esc(x.profiles?.username)}</b> · ${esc(x.reason)}<small>${x.ends_at ? 'hasta ' + fmt(x.ends_at) : 'permanente'}${when(x)}</small>`, `/bans/${x.id}/restore`, 'Volver a banear', 'Restaura el baneo')))}`;
+    const DF = [['', 'Todos'], ['Extreme Demon', 'Extreme'], ['Insane Demon', 'Insane'], ['Easy Demon', 'Easy'], ['Medium Demon', 'Medium'], ['Hard Demon', 'Hard']];
+    const manageAll = () => `${head('Gestionar la lista', levels.length)}<div class="chips" role="group" aria-label="Filtrar por dificultad">${DF.map(([v, t]) => `<button type="button" class="sm alt" aria-pressed="${MDIFF === v}" data-dfilt="${v}">${t}</button>`).join('')}</div><input class="mfilter" type="search" data-mf="m-list" placeholder="Filtrar por nombre, creador o ID" aria-label="Filtrar la lista"><div id="m-list">${[...main, ...plus].map(mrow).join('') || empty('Todavía no hay niveles.')}</div>`;
     const P = {
       history: histPanel,
       review: reviewPanel,
       support: `<div class="card it dmcard"><span>✉ <b>Mensajes a los admins</b> · ${dmu.team ? `<span class="cnt">${dmu.team}</span> sin leer` : 'nada sin leer'}</span><a class="btn sm" href="#/messages">Abrir bandeja</a></div>${head('Reportes pendientes', rpend.length)}${rpend.map(repItem).join('') || empty('No hay reportes pendientes.')}${head('Mensajes de usuarios', minbox.length)}${minbox.map(msgItem).join('') || empty('No hay mensajes pendientes.')}`,
       bans: `${head('Baneos')}${fBan}${head('Baneos activos', bans.length)}<ul class="bans">${bans.map(b => `<li class="ban"><span><b>${esc(b.profiles?.username)}</b> · ${b.ends_at ? 'hasta ' + fmt(b.ends_at) : 'permanente'} · ${esc(b.reason)}</span><button class="sm alt" data-unban="${b.id}" aria-label="Quitar baneo a ${esc(b.profiles?.username)}">Quitar baneo</button></li>`).join('')}</ul>${bans.length ? '' : empty('No hay baneos activos.')}`,
-      list: `<div class="two"><section>${head('Añadir un nivel a la Lista')}${fLevel}</section><section>${head('Añadir jugador a un nivel')}${fPlayer('pl', main, 'Añadir jugador a un nivel de la Lista')}</section></div><div class="card arsync"><div><b>${AREDL_ICON} Caras de dificultad con la AREDL</b><p class="hint">Los niveles de la Lista que están en la AREDL llevan la cara de <b>Extreme Demon</b> (y su puesto en la AREDL); los demás, la de <b>Insane Demon</b>. Se revisa sola cada vez que abres el panel; este botón lo hace al momento. No cambia el orden de tu Lista.</p></div><button type="button" class="sm alt" id="arsync">Actualizar con la AREDL</button></div>${manage('m-list', 'Gestionar lista', main)}`,
-      plus: `<div class="two"><section>${head('Añadir un nivel a la Lista +')}${fLevelPlus}</section><section>${head('Añadir jugador a la Lista +')}${fPlayer('pp', plus, 'Añadir jugador a un nivel de la Lista +')}</section></div>${manage('m-plus', 'Gestionar Lista +', plus)}`,
+      list: `<div class="two"><section>${head('Añadir un nivel a la Lista')}${fLevel}</section><section>${head('Añadir un nivel a la Lista +')}${fLevelPlus}</section></div><div class="two"><section>${head('Añadir jugador a un nivel')}${fPlayer('pl', main, 'Añadir jugador a un nivel de la Lista')}</section><section>${head('Añadir jugador a la Lista +')}${fPlayer('pp', plus, 'Añadir jugador a un nivel de la Lista +')}</section></div><div class="card arsync"><div><b>${AREDL_ICON} Caras de dificultad con la AREDL</b><p class="hint">Los niveles de la Lista que están en la AREDL llevan la cara de <b>Extreme Demon</b> (y su puesto en la AREDL); los demás, la de <b>Insane Demon</b>. Se revisa sola cada vez que abres el panel; este botón lo hace al momento. No cambia el orden de tu Lista.</p></div><button type="button" class="sm alt" id="arsync">Actualizar con la AREDL</button></div>${manageAll()}`,
       community: `${head('Añadir un nivel de la comunidad')}${fComm}`
     };
-    const tabs = [['review', 'Revisión', pend.length + lpend.length + spend.length], ['support', 'Soporte', rpend.length + minbox.length + (dmu.team || 0)], ['bans', 'Baneos'], ['list', 'Lista'], ['plus', 'Lista +'], ['community', 'Comunidad'], ['history', 'Historial']];
+    const tabs = [['review', 'Revisión', pend.length + lpend.length + spend.length], ['support', 'Soporte', rpend.length + minbox.length + (dmu.team || 0)], ['bans', 'Baneos'], ['list', 'Lista'], ['community', 'Comunidad'], ['history', 'Historial']];
     if (me.owner) { tabs.push(['admins', 'Admins']); P.admins = `${head('Administradores')}<form class="card af" id="ad" aria-label="Dar o quitar rango de admin">${fl('Nombre de perfil', '<input name="us" required>')}<button>Dar rango admin</button><button type="button" class="alt" id="adx">Quitar rango admin</button></form>
       ${head('Bot de Discord')}<div class="card botcard"><p class="hint" style="margin:0 0 10px">Con el bot, los jugadores envían récords y niveles desde Discord con <b>/enviar</b>. Llegan a <b>Revisión</b> con la etiqueta <span class="tag discord">Discord</span>.</p>
         <label for="boturl">1. URL para Discord <small>(Developer Portal → General Information → Interactions Endpoint URL)</small></label>
@@ -1608,10 +1625,11 @@ const views = {
       const b = e.target.closest('button'); if (!b) return;
       const box = b.closest('[data-s],[data-l],[data-g],[data-r],[data-m]');
       if (b.dataset.at) return showTab(b.dataset.at);
+      if (b.dataset.dfilt !== undefined) { MDIFF = b.dataset.dfilt; app.querySelectorAll('[data-dfilt]').forEach(c => c.setAttribute('aria-pressed', String(c.dataset.dfilt === MDIFF))); return applyMF('m-list'); }
       if (b.dataset.rf) { RF = b.dataset.rf; return applyRF(); }
       if (b.dataset.fill && box) { // copia los datos de la sugerencia al formulario "Añadir un nivel" de la Lista o la Lista +
         const g = spend.find(x => String(x.id) === box.dataset.g); if (!g) return;
-        showTab(b.dataset.fill); const f = $(b.dataset.fill === 'plus' ? '#np' : '#nl');
+        const plusFill = b.dataset.fill === 'plus'; showTab('list'); const f = $(plusFill ? '#np' : '#nl');
         Object.entries({ nm: g.name, cr: g.creator, gd: g.gd_id, vd: g.video, df: g.difficulty }).forEach(([k, v]) => { if (f.elements[k]) f.elements[k].value = v; });
         flash(`Datos de "${g.name}" copiados. Elige la posición y pulsa "Añadir nivel". Después acepta la sugerencia en Revisión.`, true);
         f.scrollIntoView({ block: 'center' }); f.elements.ps.focus(); return;
@@ -1656,10 +1674,14 @@ const views = {
       if (f.id === 'np') return run(() => api('/levels', 'POST', { name: g('nm'), position: g('ps'), creator: g('cr'), gdId: g('gd'), video: g('vd'), plus: true, difficulty: g('df') }), 'Nivel añadido a la Lista +.');
       if (f.id === 'nc') return run(() => api('/communitylevels', 'POST', { name: g('nm'), creator: g('cr'), gdId: g('gd'), difficulty: g('df'), video: g('vd'), by: g('by') }), 'Nivel añadido a Community Levels.');
     };
+    const applyMF = id => { // filtra por texto y, en la lista de niveles, por dificultad
+      const v = norm($(`[data-mf="${id}"]`)?.value);
+      $('#' + id).querySelectorAll('.mrow').forEach(r => { r.hidden = (id === 'm-list' && !!MDIFF && r.dataset.d !== MDIFF) || (!!v && !r.dataset.q.includes(v)); });
+    };
+    applyMF('m-list');
     adm.oninput = e => {
       const q = e.target.closest('[data-mf]'); if (!q) return;
-      const v = norm(q.value);
-      $('#' + q.dataset.mf).querySelectorAll('.mrow').forEach(r => { r.hidden = !!v && !r.dataset.q.includes(v); });
+      applyMF(q.dataset.mf);
     };
     adm.onkeydown = e => { // navegación por teclado entre pestañas
       const b = e.target.closest('[data-at]'); if (!b) return;
