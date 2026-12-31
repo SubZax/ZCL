@@ -1,4 +1,4 @@
--- PROPUESTA (no aplicada a producción). Fase 2: altas y movimientos atómicos.
+-- Fase 2: altas y movimientos atómicos. NO aplicado a producción; lo aplica fase2-apply.sql.
 -- Cada función se ejecuta en una sola transacción: si cualquier paso falla, no queda nada a medias.
 -- Requiere: public.is_admin(), public.set_level_order(bigint[]) y los triggers de score_pos ya existentes (Fase 1).
 
@@ -43,7 +43,7 @@ begin
 end $$;
 
 -- Movimiento atómico dentro de su lista (principal o Lista +).
--- Devuelve el puesto de origen y destino dentro de su lista (para el aviso de Discord).
+-- Devuelve el puesto de origen y destino en la numeración unificada (la misma que muestra la web y usan los avisos).
 create or replace function public.move_level_at(p_id bigint, p_position int)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare
@@ -65,10 +65,10 @@ begin
   v_ids := array_remove(v_before, p_id);
   v_ids := v_ids[1:v_t] || array[p_id] || v_ids[v_t + 1:];
   if v_ids = v_before then
-    return jsonb_build_object('from', v_i - v_lo + 1, 'to', v_t - v_lo + 1, 'changed', false);
+    return jsonb_build_object('from', v_i + 1, 'to', v_t + 1, 'changed', false);
   end if;
   perform public.set_level_order(v_ids);
-  return jsonb_build_object('from', v_i - v_lo + 1, 'to', v_t - v_lo + 1, 'changed', true);
+  return jsonb_build_object('from', v_i + 1, 'to', v_t + 1, 'changed', true);
 end $$;
 
 revoke execute on function public.create_level_at(text, text, text, text, boolean, text, int, int) from public, anon;

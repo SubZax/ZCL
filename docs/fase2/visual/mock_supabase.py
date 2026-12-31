@@ -17,6 +17,7 @@ class State:
         self.calls = []
         self.next_id = max(l['id'] for l in self.levels) + 1
         self.fail_next_order = False
+        self.is_admin = True
         self.score_recalc()
     def score_recalc(self):
         ei = sorted([l for l in self.levels if l['difficulty'] in ('Extreme Demon', 'Insane Demon')], key=lambda l: (l['pos'], l['id']))
@@ -30,6 +31,51 @@ class State:
         slots = sorted(byid[i]['pos'] for i in ids)
         for k, i in enumerate(ids): byid[i]['pos'] = slots[k]
         self.score_recalc()
+    # Réplica de create_level_at / move_level_at (atómicas: si algo falla, no se cambia nada)
+    def _snapshot(self):
+        return copy.deepcopy(self.levels)
+    def _restore(self, snap):
+        self.levels = snap; self.score_recalc()
+    def create_at(self, b):
+        name = (b.get('p_name') or '').strip(); plus = bool(b.get('p_plus')); diff = b.get('p_difficulty')
+        if self.is_admin is False: raise ValueError('Solo administradores.')
+        if not name: raise ValueError('El nombre es obligatorio.')
+        if plus and diff not in ('Easy Demon', 'Medium Demon', 'Hard Demon'): raise ValueError('La Lista + solo admite niveles Easy Demon, Medium Demon o Hard Demon.')
+        if not plus and diff is not None and diff not in ('Easy Demon', 'Medium Demon', 'Hard Demon', 'Insane Demon', 'Extreme Demon'): raise ValueError('La dificultad de la Lista debe estar entre Easy Demon y Extreme Demon.')
+        snap = self._snapshot()
+        try:
+            main = sorted([l for l in self.levels if not l['plus']], key=lambda l: (l['pos'], l['id']))
+            extra = sorted([l for l in self.levels if l['plus']], key=lambda l: (l['pos'], l['id']))
+            lo = len(main) if plus else 0; end = len(main) + len(extra) if plus else len(main)
+            p = b.get('p_position'); idx = min(max(int(p) - 1, lo), end) if p and int(p) > 0 else end
+            nid = self.next_id; self.next_id += 1
+            row = {'id': nid, 'name': name, 'creator': b.get('p_creator') or '', 'gd_id': b.get('p_gd_id') or '', 'video': b.get('p_video') or '', 'plus': plus, 'difficulty': diff,
+                   'aredl_pos': b.get('p_aredl_pos') if diff == 'Extreme Demon' else None, 'pos': max([l['pos'] for l in self.levels] + [0]) + 1, 'score_pos': None, 'created_at': None}
+            self.levels.append(row); self.score_recalc()
+            ids = [l['id'] for l in main + extra]; ids.insert(idx, nid)
+            self.set_order(ids)
+            self.calls.append(('create_level_at', name))
+            return nid
+        except Exception:
+            self._restore(snap); raise
+    def move_at(self, pid, p_position):
+        if self.is_admin is False: raise ValueError('Solo administradores.')
+        cur = next((l for l in self.levels if l['id'] == pid), None)
+        if cur is None: raise ValueError('Nivel no encontrado.')
+        main = sorted([l for l in self.levels if not l['plus']], key=lambda l: (l['pos'], l['id']))
+        extra = sorted([l for l in self.levels if l['plus']], key=lambda l: (l['pos'], l['id']))
+        lo = len(main) if cur['plus'] else 0; end = len(main) + len(extra) if cur['plus'] else len(main)
+        before = [l['id'] for l in main + extra]
+        i = before.index(pid); t = min(max(int(p_position or 1) - 1, lo), end - 1)
+        ids = [x for x in before if x != pid]; ids.insert(t, pid)
+        snap = self._snapshot()
+        try:
+            if ids == before:
+                return {'from': i + 1, 'to': t + 1, 'changed': False}
+            self.set_order(ids); self.calls.append(('move_level_at', pid, i + 1, t + 1))
+            return {'from': i + 1, 'to': t + 1, 'changed': True}
+        except Exception:
+            self._restore(snap); raise
     def view(self):
         return sorted(copy.deepcopy(self.levels), key=lambda l: (l['pos'], l['id']))
 
@@ -56,6 +102,21 @@ def handle(route, request):
                 STATE.set_order(body['ids']); STATE.calls.append(('set_level_order', list(body['ids'])))
                 return ok(None)
             except AssertionError as e:
+                return ok({'message': str(e), 'code': 'P0001'}, 400)
+            except RuntimeError as e:
+                return ok({'message': str(e), 'code': 'XX000'}, 500)
+        if name == 'create_level_at':
+            try:
+                nid = STATE.create_at(body)
+                return ok(nid)
+            except ValueError as e:
+                return ok({'message': str(e), 'code': 'P0001'}, 400)
+            except RuntimeError as e:
+                return ok({'message': str(e), 'code': 'XX000'}, 500)
+        if name == 'move_level_at':
+            try:
+                return ok(STATE.move_at(body['p_id'], body.get('p_position')))
+            except ValueError as e:
                 return ok({'message': str(e), 'code': 'P0001'}, 400)
             except RuntimeError as e:
                 return ok({'message': str(e), 'code': 'XX000'}, 500)

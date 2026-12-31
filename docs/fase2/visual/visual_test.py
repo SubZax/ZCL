@@ -72,9 +72,11 @@ with sync_playwright() as p:
     page.screenshot(path='/home/claude/patch/shots/03_mover_lista_plus.png', full_page=False)
     page.click('.mv-acts button:not(.alt)')
     page.wait_for_timeout(600)
-    moved = [c for c in M.STATE.calls if c[0] == 'set_level_order']
+    moved = [c for c in M.STATE.calls if c[0] == 'move_level_at']
     lvl = next(l for l in M.STATE.levels if l['name'] == lvl_name)
-    check('Mover: nivel queda en pos 108 (rpc enviado)', lvl['pos'] == 108 and bool(moved), 'pos=%s' % lvl['pos'])
+    check('Mover: nivel queda en pos 108 vía move_level_at', lvl['pos'] == 108 and bool(moved), 'pos=%s' % lvl['pos'])
+    ann = [c for c in M.STATE.calls if c[0] == 'announce_move']
+    check('Mover: aviso usa numeración unificada (p_from=110)', bool(ann) and ann[-1][1]['p_from'] == 110, str(ann[-1:]))
 
     # 5. Mover de la Lista principal: no puede salir de su rango
     page.wait_for_timeout(300)
@@ -94,7 +96,7 @@ with sync_playwright() as p:
     page.locator('#np input[name=ps]').fill('110')
     page.locator('#np button').click(); page.wait_for_timeout(800)
     created = next((l for l in M.STATE.levels if l['name'] == 'Prueba visual Lista +'), None)
-    check('alta Lista + en #110 crea nivel en pos 110', created is not None and created['pos'] == 110, 'pos=%s' % (created or {}).get('pos'))
+    check('alta Lista + en #110 crea nivel en pos 110 vía create_level_at', created is not None and created['pos'] == 110 and any(c[0] == 'create_level_at' for c in M.STATE.calls), 'pos=%s' % (created or {}).get('pos'))
     page.screenshot(path='/home/claude/patch/shots/05_alta_lista_plus.png', full_page=False)
 
     # 7. Alta de nivel principal sin posición (#nl)
@@ -105,6 +107,16 @@ with sync_playwright() as p:
     page.locator('#nl button:text-is("Añadir nivel")').click(); page.wait_for_timeout(1200)
     created2 = next((l for l in M.STATE.levels if l['name'] == 'Prueba visual principal'), None)
     check('alta principal sin posición: pos 108 (final de la principal)', created2 is not None and created2['pos'] == 108, 'pos=%s' % (created2 or {}).get('pos'))
+
+    # 8. Fallo a mitad de una alta (atómica): la UI muestra el error y no queda ningún nivel a medias
+    n_before = len(M.STATE.levels); M.STATE.fail_next_order = True
+    page.locator('#np input[name=nm]').fill('Alta que falla')
+    page.locator('#np input[name=cr]').fill('tester'); page.locator('#np input[name=gd]').fill('424242')
+    page.locator('#np select[name=df]').select_option('Hard Demon'); page.locator('#np input[name=ps]').fill('109')
+    page.locator('#np button').click(); page.wait_for_timeout(800)
+    M.STATE.fail_next_order = False
+    check('fallo en alta: no queda ningún nivel a medias', len(M.STATE.levels) == n_before and not any(l['name'] == 'Alta que falla' for l in M.STATE.levels), 'niveles=%d/%d' % (len(M.STATE.levels), n_before))
+    check('fallo en alta: se muestra el error', page.locator('#toast, .msg.err, #admsg').first.inner_text().strip() != '' , page.locator('#toast, #admsg').first.inner_text()[:60])
 
     check('sin errores de JavaScript', not errors, '; '.join(errors)[:200])
     browser.close()

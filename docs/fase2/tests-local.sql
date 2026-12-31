@@ -69,7 +69,7 @@ do $$ declare v_res jsonb; v_id bigint; begin
   select id into v_id from levels where plus order by pos limit 1;
   v_res := public.move_level_at(v_id, 1);
   perform public.test_check('mover Lista + al #1');
-  if (v_res->>'from')::int <> 1 or (v_res->>'to')::int <> 1 then raise exception 'mover Lista + devolvió %', v_res; end if;
+  if (v_res->>'from')::int <> (select count(*) from levels x where (x.pos, x.id) <= (select pos, id from levels where id = v_id)) or (v_res->>'to')::int <> (v_res->>'from')::int then raise exception 'mover Lista + devolvió %', v_res; end if;
   perform public.test_pass('mover Lista +: puesto dentro de su lista ' || (v_res::text));
 
   select id into v_id from levels where not plus order by pos desc limit 1;

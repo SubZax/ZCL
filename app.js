@@ -163,7 +163,6 @@ const clv = b => {
   if (!DIFFS.includes(b.difficulty)) throw new Error('Elige una dificultad válida.');
   return { name, creator, gd, video, difficulty: b.difficulty, by: String(b.by || '') };
 };
-const order = async ids => rest('rpc/set_level_order', { method: 'POST', body: { ids } });
 // Lista unificada: primero los niveles principales y después la Lista +, cada grupo ordenado por pos.
 // lo = primer índice del grupo indicado; end = índice posterior al último de ese grupo.
 const unified = (levels, plus) => {
@@ -398,13 +397,11 @@ const H = {
     if (!plus && !diff) { // sin dificultad: si está en la AREDL es Extreme Demon; si no, Insane Demon (si la AREDL no responde, se queda vacío)
       try { const h = await Promise.race([aredlFind(name, gdId), new Promise((_, no) => setTimeout(no, 6000))]); diff = h ? 'Extreme Demon' : 'Insane Demon'; if (h) ap = h.position; } catch {}
     }
-    inv(); const db = await loadDB(), { ids, lo, end } = unified(db.levels, !!plus);
-    const p = parseInt(position), idx = p > 0 ? Math.min(Math.max(p - 1, lo), end) : end; // posición unificada; vacío = al final de su lista
-    const [row] = await rest('levels', { method: 'POST', headers: { Prefer: 'return=representation' }, body: { name, creator, gd_id: String(gdId).replace(/\D/g, ''), video, plus: !!plus, difficulty: diff, pos: Math.max(0, ...db.levels.map(l => l.pos)) + 1, ...(diff === 'Extreme Demon' && ap ? { aredl_pos: ap } : {}) } });
-    ids.splice(idx, 0, row.id);
-    await order(ids);
-    try { await rest('rpc/announce_level', { method: 'POST', body: { p_id: row.id } }); } catch {} // anuncio en Discord (si está configurado)
-    inv(); return { ok: true, id: row.id };
+    // alta atómica en el servidor: inserta y reordena en una sola transacción (create_level_at)
+    const newId = await rest('rpc/create_level_at', { method: 'POST', body: { p_name: name, p_creator: creator, p_gd_id: String(gdId).replace(/\D/g, ''), p_video: video, p_plus: !!plus, p_difficulty: diff, p_aredl_pos: diff === 'Extreme Demon' && ap ? ap : null, p_position: parseInt(position) || null } });
+    inv();
+    try { await rest('rpc/announce_level', { method: 'POST', body: { p_id: newId } }); } catch {} // anuncio en Discord (si está configurado)
+    inv(); return { ok: true, id: newId };
   }),
   'POST communitylevels': A(async x => { // añade directamente un nivel a Community Levels
     const b = clv(x.body); let uid = me.id;
@@ -482,16 +479,11 @@ const H = {
     return { ok: true };
   },
   'PUT levels/move': A(async x => {
-    inv(); const db = await loadDB(), cur = db.levels.find(v => String(v.id) === x.id);
-    if (!cur) throw new Error('Nivel no encontrado.');
-    const { ids, lo, end } = unified(db.levels, !!cur.plus), i = ids.indexOf(cur.id), p = parseInt(x.body.position) || 1;
-    const t = Math.min(Math.max(p - 1, lo), end - 1); // destino dentro de su propia lista (principal o Lista +)
-    const [id] = ids.splice(i, 1); ids.splice(t, 0, id);
-    const from = i - lo + 1, to = t - lo + 1; // puesto dentro de su lista (el aviso de Discord usa el mismo criterio que antes)
-    if (to === from) return { ok: true, from, to };
-    await order(ids);
-    if (x.body.announce) { try { await rest('rpc/announce_move', { method: 'POST', body: { p_id: +id, p_from: from } }); } catch {} } // aviso en Discord (si está configurado)
-    inv(); return { ok: true, from, to };
+    // movimiento atómico en el servidor (move_level_at); puestos en la numeración unificada
+    const r = await rest('rpc/move_level_at', { method: 'POST', body: { p_id: +x.id, p_position: parseInt(x.body.position) || 1 } });
+    inv();
+    if (r.changed && x.body.announce) { try { await rest('rpc/announce_move', { method: 'POST', body: { p_id: +x.id, p_from: r.from } }); } catch {} } // aviso en Discord (si está configurado)
+    inv(); return { ok: true, from: r.from, to: r.to };
   }),
   'DELETE levels': A(async x => { await rest(`levels?id=eq.${x.id}`, { method: 'DELETE' }); inv(); return { ok: true }; }),
   'POST levels/victors': A(async x => {
