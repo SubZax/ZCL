@@ -34,7 +34,7 @@ Para que Discord use la misma numeración que la web:
 
    Comprobado en la base de ensayo: esta expresión coincide con el puesto mostrado en la web para todos los niveles (columna `puesto_mostrado_web`).
 
-2. Ajustar las comparaciones internas del top 150 (solo afectan a la principal, sin cambios de lógica).
+2. No hay más cambios de lógica: las comparaciones del top 150 ya usan solo la lista principal (`not x.plus`).
 3. El cliente debe enviar `p_from` **unificado** (`i + 1`) en el mismo despliegue.
 4. Los textos "sube/baja del #X al #Y" pasarán a mostrar puestos unificados (p. ej. "#110 → #108" en la Lista +).
 

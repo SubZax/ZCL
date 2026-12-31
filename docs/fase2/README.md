@@ -16,7 +16,18 @@
 ## Cambios en el cliente (`app.js`)
 - Alta (`POST /levels`): una sola llamada `rpc/create_level_at`. Después `rpc/announce_level`. Antes eran dos llamadas (insert + reordenado).
 - Movimiento (`PUT levels/move`): una sola llamada `rpc/move_level_at`, que devuelve `from`/`to` en la numeración unificada. El aviso `rpc/announce_move` usa ese `from` (antes era el puesto dentro de la lista).
-- AUTO_AR, AREDL, puntos y lunas: sin cambios (sin diferencias en las líneas de AUTO_AR).
+- AUTO_AR y AREDL: sin cambios (sin diferencias en sus líneas).
+- Puntos: con los datos actuales no cambian (la lista principal solo contiene Extreme e Insane). Pero el cálculo ahora sale de `score_pos`, así que un nivel principal de Easy/Medium/Hard da 0 puntos, como ya se decidió para la Fase 1. El formulario de Lista sigue permitiendo esas dificultades: **decisión pendiente** (ver PR).
+- Lunas: sin cambios.
+- Formulario de Lista +: la posición ahora es la **unificada** (108–113), no la de la lista. Antes era 1–6. Un valor como 3 se fija al inicio de la Lista + sin aviso.
+
+## Revisión final: correcciones aplicadas
+- `NULL` en `p_difficulty` con `p_plus` verdadero: antes se insertaba un nivel sin dificultad en la Lista + (confirmado). Ahora se rechaza. `p_plus` nulo: se rechaza explícitamente.
+- Posición `0` o vacía: al final de su lista. Negativa: al inicio de su lista (igual que el cliente anterior).
+- Bloqueo: `lock table levels in share row exclusive mode` (antes `for update`, que no frenaba inserciones de otros clientes).
+- `search_path = ''` con todos los nombres calificados.
+- Verificado con dos sesiones reales (`tests-concurrency.sh`): la segunda alta espera al bloqueo y entra al confirmar la primera.
+- Producción: `fase2-apply-prod.sql` y `fase2-rollback-prod.sql` ejecutan todo en una sola transacción.
 
 ## Permisos y validaciones (verificado en local)
 - Ambas funciones y los avisos comprueban `is_admin()` antes de hacer nada. Con un usuario no admin: rechazo y sin cambios en datos (4/4 en las comprobaciones).
@@ -36,6 +47,9 @@
 - `announce_level` y `announce_move` calculan el puesto con el conteo de toda la lista (`count(*) where (pos,id) <= …`), en lugar del conteo dentro de cada lista.
 - Verificado: los 113 niveles anuncian el mismo puesto que la web (Lista +: #108–#113). Un movimiento de la Lista + #110 → #108 anuncia "del #110 al #108".
 - Las sustituciones se aplican sobre la definición real de producción y **se detienen si el número de coincidencias no es el esperado** (patrones A, B y C). Si producción difiere de lo esperado, la transacción falla sin cambiar nada.
+
+## Aviso urgente (existe antes de esta PR)
+El cliente que está en `main` sigue insertando niveles principales con `pos: group.length + 1`. Tras la Fase 1, eso da `pos` 108, que ya ocupa la primera Lista +. Un alta de un administrador con el cliente actual crea posiciones duplicadas. Esta PR lo corrige, pero **hasta que se despliegue, cualquier alta principal con el cliente actual duplica posiciones**.
 
 ## Orden de despliegue (requiere aprobación)
 1. Confirmar copia de seguridad reciente de `levels` (la de la Fase 1 sigue siendo válida si no hubo altas desde entonces).

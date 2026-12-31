@@ -47,7 +47,7 @@ class State:
             main = sorted([l for l in self.levels if not l['plus']], key=lambda l: (l['pos'], l['id']))
             extra = sorted([l for l in self.levels if l['plus']], key=lambda l: (l['pos'], l['id']))
             lo = len(main) if plus else 0; end = len(main) + len(extra) if plus else len(main)
-            p = b.get('p_position'); idx = min(max(int(p) - 1, lo), end) if p and int(p) > 0 else end
+            p = b.get('p_position'); idx = end if not p else min(max(int(p) - 1, lo), end)
             nid = self.next_id; self.next_id += 1
             row = {'id': nid, 'name': name, 'creator': b.get('p_creator') or '', 'gd_id': b.get('p_gd_id') or '', 'video': b.get('p_video') or '', 'plus': plus, 'difficulty': diff,
                    'aredl_pos': b.get('p_aredl_pos') if diff == 'Extreme Demon' else None, 'pos': max([l['pos'] for l in self.levels] + [0]) + 1, 'score_pos': None, 'created_at': None}

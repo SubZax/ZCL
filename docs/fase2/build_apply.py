@@ -92,5 +92,8 @@ end $$;
 -- La tabla fase2_function_backup se conserva como registro.
 """
 open('fase2-apply.sql', 'w', encoding='utf-8').write(apply_sql)
+# Versiones para ejecutar en producción: una sola transacción (si algo falla, no queda nada aplicado)
+open('fase2-apply-prod.sql', 'w', encoding='utf-8').write('begin;\n' + apply_sql + '\ncommit;\n')
+open('fase2-rollback-prod.sql', 'w', encoding='utf-8').write('begin;\n' + rollback_sql + '\ncommit;\n')
 open('fase2-rollback.sql', 'w', encoding='utf-8').write(rollback_sql)
 print('generados:', len(apply_sql), len(rollback_sql))
