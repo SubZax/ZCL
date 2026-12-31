@@ -68,3 +68,37 @@ El cliente que está en `main` sigue insertando niveles principales con `pos: gr
 - **Inicio de sesión real con Discord y RLS real** (se usa un mock).
 - **Concurrencia real** con dos administradores a la vez.
 - **Navegadores distintos de Chrome.**
+
+## Revisión final (decisiones 1–3)
+
+**1. Easy, Medium y Hard en la lista principal.** Permitidos. Dan 0 puntos y lunas según su dificultad (`MOONS`). El cliente (`board()` y `GET levels`) ya coincide con `_player_standing` de producción, que calcula lunas por dificultad para todos los récords y puntos solo para Extreme e Insane con `score_pos`. Las tarjetas y listas admin muestran las lunas cuando la dificultad las da. Con los datos actuales no cambia ningún total, porque la lista principal solo contiene Extreme e Insane.
+
+**2. Formulario de Lista +.** La posición es la unificada. El rótulo del campo se calcula con el número real de niveles (`1–N`), sin valores fijos como 108–113. El servidor sigue aplicando el mismo criterio: vacío o 0 = final, negativo = inicio de la Lista +.
+
+**3. Compactación de `pos`.** No se compactan los huecos. Sin cambios.
+
+### Coherencia puntos / lunas / `score_pos`
+- `score_pos` coincide con el rango E/I por `pos` en los 107 niveles principales (prueba `test_fase2.js`, snapshot).
+- Pruebas lógicas: puntos, lunas, niveles y progreso idénticos por jugador (64 jugadores). 15/15.
+- Lunas de Easy/Medium/Hard en la lista principal: solo se verifican contra la lógica de `_player_standing` leída en producción (solo lectura). No hay niveles de esas dificultades en la lista principal para probarlo con datos reales.
+
+### Avisos de Discord
+- `announce_level`: los puntos se muestran solo para Extreme e Insane (patrón D, `elsif n <= 150 then`). `announce_move`: igual (patrón E, `if not l.plus then`). Ambos patrones existen una sola vez en producción (comprobado en solo lectura).
+- Limitación conocida: el número de puntos en el aviso sigue usando el contador unificado `n`. Coincide con el rango de puntos solo si todos los niveles por encima son Extreme o Insane. Queda como decisión abierta.
+
+### Permisos (solo lectura en producción)
+- `announce_level` y `announce_move`: sin EXECUTE para `anon` ni `PUBLIC`.
+- `set_level_order(bigint[])`: **EXECUTE para PUBLIC** (y por tanto para `anon`). Está protegida por `is_admin()` dentro de la función, así que no es una fuga de datos, pero conviene revocarla. El cliente ya no la usa. **No está incluida en esta fase**: propongo revocarla en una fase aparte, previa aprobación.
+- Las RPC nuevas (`create_level_at`, `move_level_at`) tienen revocado `PUBLIC` y `anon`.
+
+### Validación PostgREST (`p_*`)
+- No es posible validar contra un PostgREST real: no hay binario ni Docker activo en este entorno (el demonio de Docker no responde).
+- Mitigación: el mapeo JSON → argumentos (nombres exactos, sensibles a mayúsculas) ya lo usa la app en producción con `rpc/announce_level` (`p_id`). Las RPC nuevas siguen la misma convención. Verificación recomendada antes del despliegue: una llamada de prueba a `rpc/create_level_at` y `rpc/move_level_at` en un entorno de staging, si se habilita uno.
+
+### Suites tras los cambios
+- `test_fase2.js`: 15/15
+- `visual_test.py`: 29/29
+- `tests-apply.sql`: 8/8 (réplicas de los `announce_*` ahora incluyen los fragmentos de puntos)
+- `tests-local.sql`: 13/13
+- `tests-hardening.sql`: 3/3
+- `tests-concurrency.sh`: sin cambios desde la última ejecución

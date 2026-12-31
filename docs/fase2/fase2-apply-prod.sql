@@ -130,9 +130,13 @@ end $$;
 do $$ declare d text; begin
   select def into d from public.fase2_function_backup where proname = 'announce_level' order by id desc limit 1;
   select public._fase2_unify(d, 1, 1, 0) into d;
+  if (length(d) - length(replace(d, 'elsif n <= 150 then', ''))) / length('elsif n <= 150 then') <> 1 then raise exception 'FASE 2 DETENIDA: patrón D'; end if;
+  d := replace(d, 'elsif n <= 150 then', 'elsif l.difficulty in (''Extreme Demon'', ''Insane Demon'') and n <= 150 then');
   execute d;
   select def into d from public.fase2_function_backup where proname = 'announce_move' order by id desc limit 1;
   select public._fase2_unify(d, 1, 1, 1) into d;
+  if (length(d) - length(replace(d, 'if not l.plus then', ''))) / length('if not l.plus then') <> 1 then raise exception 'FASE 2 DETENIDA: patrón E'; end if;
+  d := replace(d, 'if not l.plus then', 'if not l.plus and l.difficulty in (''Extreme Demon'', ''Insane Demon'') then');
   execute d;
 end $$;
 drop function public._fase2_unify(text, int, int, int);

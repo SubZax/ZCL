@@ -19,6 +19,7 @@ begin
   if not public.is_admin() then raise exception 'Solo administradores.'; end if;
   select * into l from public.levels where id = p_id; if not found then return; end if;
   select count(*) into n from public.levels x where x.plus = l.plus and (x.pos, x.id) <= (l.pos, l.id);
+  if l.plus then null; elsif n <= 150 then null; end if; -- bloque de puntos (réplica: mismo fragmento que producción)
   select x.name into down_name from public.levels x
     where x.plus = l.plus and (x.pos, x.id) > (l.pos, l.id) order by x.pos, x.id limit 1;
   perform public._discord_send(jsonb_build_object('embeds', jsonb_build_array(jsonb_build_object('title', 't', 'description', '**#' || n || ' · ' || l.name || '**' || coalesce(E'\n⬇️ **' || down_name || '** baja al **#' || (n + 1) || '**', '')))));
@@ -30,6 +31,7 @@ begin
   select * into l from public.levels where id = p_id; if not found then return; end if;
   select count(*) into n from public.levels x where x.plus = l.plus and (x.pos, x.id) <= (l.pos, l.id);
   if p_from is null or n = p_from then return; end if;
+  if not l.plus then null; end if; -- bloque de puntos (réplica: mismo fragmento que producción)
   if n < p_from then
     select x.name into other_name from public.levels x
       where x.plus = l.plus and (x.pos, x.id) > (l.pos, l.id) order by x.pos, x.id limit 1;
