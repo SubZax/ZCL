@@ -25,7 +25,7 @@ Los avisos de la Lista principal coinciden con la web. **Los avisos de la Lista 
 ## Qué envía el cliente
 `PUT levels/move` envía `p_from` = puesto de origen **dentro de su lista** (`i - lo + 1`), por lo que el aviso de movimiento sigue siendo coherente consigo mismo (ambos en numeración de lista). El aviso de alta (`announce_level`) no recibe puesto: lo calcula la función.
 
-## Adaptación propuesta (NO aplicada; requiere aprobación)
+## Adaptación (implementada en fase2-apply.sql; NO aplicada a producción)
 Para que Discord use la misma numeración que la web:
 
 1. En `announce_level` y `announce_move`, sustituir la expresión de `n` por el conteo unificado:
