@@ -1,104 +1,101 @@
-# Fase 2 — Atomicidad y avisos unificados (PARA REVISIÓN, NO APLICADO EN PRODUCCIÓN)
+# Fase 2 — Lista unificada, altas y movimientos atómicos, avisos de Discord
 
-## Qué contiene
+**Estado: lista para revisión. NO aplicada en producción. Sin merge ni despliegue.**
+
+## Qué cambia
+1. **Altas y movimientos atómicos.** `create_level_at` y `move_level_at` insertan/mueven y reordenan en una sola transacción, con bloqueo de tabla y comprobación de `is_admin()`. Sustituyen al antiguo flujo de dos llamadas (insert + reordenado), que podía dejar un nivel a medias.
+2. **Avisos de Discord con la numeración unificada.** `announce_level` y `announce_move` numeran igual que la web (lista principal primero, después Lista +).
+3. **Puntos en los avisos solo para Extreme e Insane**, calculados con `score_pos` (el puesto de puntuación), no con la posición. Los niveles de la lista principal de Easy, Medium y Hard no muestran puntos. Los de la Lista + muestran lunas.
+4. **`set_level_order` sin EXECUTE para `PUBLIC` ni `anon`.** Sigue disponible para `authenticated` y protegida por `is_admin()`. Ninguna función vigente la llama desde el cliente.
+5. **Cliente (`app.js`)**: lunas por dificultad también en la lista principal (sin bloquear Easy, Medium ni Hard); formulario de Lista + con posición unificada y rango calculado (sin 108–113 fijos); filtros por dificultad en la lista de administración.
+
+Decisiones que se mantienen: no se compactan los huecos de `pos`; `score_pos` solo cuenta Extreme e Insane; no se toca AUTO_AR ni la sincronización con AREDL; no se modifican ni eliminan registros.
+
+## Archivos
 | Archivo | Para qué |
 |---|---|
-| `atomic-level-ops.sql` | Funciones `create_level_at` y `move_level_at` (una transacción por operación). Fuente de `fase2-apply.sql`. |
-| `fase2-apply.sql` | **Script para producción** (sin BEGIN/COMMIT; ejecutar dentro de una transacción). Genera respaldo, crea las funciones atómicas y actualiza `announce_level` / `announce_move` a numeración unificada. |
-| `fase2-rollback.sql` | **Rollback**: restaura `announce_*` desde el respaldo guardado por `fase2-apply.sql`, elimina las funciones atómicas y verifica que las definiciones coinciden con el respaldo. |
-| `build_apply.py` | Genera los dos scripts anteriores a partir de `atomic-level-ops.sql` y de las sustituciones verificadas. |
-| `tests-apply.sql` | Pruebas locales de aplicación, permisos, validaciones, avisos y rollback (8 comprobaciones). |
-| `tests-local.sql` | Pruebas locales de huecos en `pos`, invariantes y atomicidad con fallos inyectados (13 comprobaciones). |
+| `atomic-level-ops.sql` | Fuente de `create_level_at` y `move_level_at`. |
+| `announce-functions.sql` | Fuente de `announce_level` y `announce_move` (versión nueva completa). |
+| `build_apply.py` | Genera los scripts de aplicación y rollback a partir de los archivos anteriores. |
+| `fase2-apply.sql` / `fase2-apply-prod.sql` | Aplicación. La versión `-prod` va envuelta en `begin; … commit;`. **No ejecutados en producción.** |
+| `fase2-rollback.sql` / `fase2-rollback-prod.sql` | Rollback. |
+| `staging/` | Entorno de staging local (PostgreSQL 16 + PostgREST 12.2.3), pruebas SQL y HTTP, y `run-staging.sh` que reproduce todo. |
+| `tests-local.sql`, `tests-hardening.sql`, `tests-concurrency.sh` | Pruebas de huecos en `pos`, invariantes, atomicidad, validaciones y concurrencia (réplica local). |
+| `visual/` | Pruebas visuales con Chrome y mock de Supabase, y pruebas de lógica del cliente. |
 | `announce-notes.md` | Comportamiento de los avisos antes y después. |
-| `visual/` | Pruebas visuales con Chrome y mock de Supabase (29 comprobaciones), y pruebas de lógica del cliente. |
-| `shots/` | Capturas de la pestaña Lista, filtros y Mover. |
+
+`tests-apply.sql` (versión anterior de las pruebas de avisos, sobre funciones simplificadas) se ha retirado: sus comprobaciones quedan cubiertas por `staging/`, que usa las definiciones reales de producción.
+
+## Verificación
+Todo se ejecuta con `docs/fase2/staging/run-staging.sh` (staging local) y las demás suites.
+
+| Suite | Resultado |
+|---|---|
+| Avisos y puntuación (SQL, rol `authenticated`, funciones reales de producción) | 10/10 |
+| PostgREST 12.2.3 real (HTTP): permisos por rol y mapeo `p_*` | 22/22 |
+| Rollback en copia del staging: definiciones y permisos idénticos al original | OK |
+| Lógica del cliente (`test_fase2.js`) | OK |
+| Visual con Chrome (`visual_test.py`) | 29/29 |
+| Réplica local: huecos, invariantes, atomicidad (`tests-local.sql`) | 13/13 |
+| Validaciones y permisos locales (`tests-hardening.sql`) | 3/3 |
+| Concurrencia con dos sesiones (`tests-concurrency.sh`) | OK |
+
+**Control negativo:** las pruebas de avisos se ejecutaron también con la lógica antigua de producción y fallan (la lógica antigua muestra puntos a un nivel fácil de la lista principal), así que sí detectan el problema.
+
+### Staging (lo que se ha validado y lo que no)
+- Base `zcl_stg` creada desde la réplica migrada. Las 6 funciones afectadas coinciden con producción por hash normalizado (sin `\r`), y sus permisos (ACL) son los mismos que en producción.
+- Se simulan `auth.uid()` (lee el claim `sub` del JWT), `net.http_post` (captura los mensajes en `test_sent`, sin red) y `app_config` con solo el webhook de staging.
+- Las tablas tienen los permisos por defecto de Supabase. **RLS no se replica**: las pruebas de RLS siguen pendientes.
+- Los archivos `stg.conf` y `00-setup.sql` contienen una contraseña y un secreto JWT **solo para este entorno local**. No se deben reutilizar en ningún otro sitio.
+
+### Hallazgos durante la verificación
+- Las funciones de avisos reales de producción **no coincidían** con las réplicas usadas antes (los puntos se calculaban con el contador unificado y el "top 150" usaba toda la lista principal). Por eso se reescribieron completas en lugar de parchearlas por texto.
+- En el staging, el permiso de `announce_*` y de `_discord_send` quedaba abierto a `PUBLIC`; se igualó a producción.
 
 ## Cambios en el cliente (`app.js`)
-- Alta (`POST /levels`): una sola llamada `rpc/create_level_at`. Después `rpc/announce_level`. Antes eran dos llamadas (insert + reordenado).
-- Movimiento (`PUT levels/move`): una sola llamada `rpc/move_level_at`, que devuelve `from`/`to` en la numeración unificada. El aviso `rpc/announce_move` usa ese `from` (antes era el puesto dentro de la lista).
-- AUTO_AR y AREDL: sin cambios (sin diferencias en sus líneas).
-- Puntos: con los datos actuales no cambian (la lista principal solo contiene Extreme e Insane). Pero el cálculo ahora sale de `score_pos`, así que un nivel principal de Easy/Medium/Hard da 0 puntos, como ya se decidió para la Fase 1. El formulario de Lista sigue permitiendo esas dificultades: **decisión pendiente** (ver PR).
-- Lunas: sin cambios.
-- Formulario de Lista +: la posición ahora es la **unificada** (108–113), no la de la lista. Antes era 1–6. Un valor como 3 se fija al inicio de la Lista + sin aviso.
+- Alta (`POST /levels`): una llamada `rpc/create_level_at`, después `rpc/announce_level`.
+- Movimiento (`PUT levels/move`): una llamada `rpc/move_level_at`. El aviso `rpc/announce_move` usa el `from` en numeración unificada.
+- Lunas: `board()` y `GET levels` dan lunas por dificultad (`MOONS`) a cualquier nivel completado, en la lista principal o en la Lista +. Los puntos solo salen de `score_pos` para Extreme e Insane.
+- Formulario de Lista +: el rótulo muestra `1–N` según el número real de niveles. El servidor aplica la misma regla: vacío o 0 = final, negativo = inicio de la Lista +.
+- Vista previa de "Mover" (admin): muestra los puntos antes y después solo para Extreme e Insane, con la misma regla que el servidor.
+- **AUTO_AR y AREDL: sin cambios.** `aredlPlan`, el `PUT levels/aredl`, la revisión automática al abrir el panel y el botón de sincronización son idénticos a `main` (comprobado por hash).
+- Se han eliminado las llamadas a `rpc/set_level_order` del cliente (ya no había).
 
-## Revisión final: correcciones aplicadas
-- `NULL` en `p_difficulty` con `p_plus` verdadero: antes se insertaba un nivel sin dificultad en la Lista + (confirmado). Ahora se rechaza. `p_plus` nulo: se rechaza explícitamente.
-- Posición `0` o vacía: al final de su lista. Negativa: al inicio de su lista (igual que el cliente anterior).
-- Bloqueo: `lock table levels in share row exclusive mode` (antes `for update`, que no frenaba inserciones de otros clientes).
-- `search_path = ''` con todos los nombres calificados.
-- Verificado con dos sesiones reales (`tests-concurrency.sh`): la segunda alta espera al bloqueo y entra al confirmar la primera.
-- Producción: `fase2-apply-prod.sql` y `fase2-rollback-prod.sql` ejecutan todo en una sola transacción.
+## Avisos de Discord
+- Numeración: `n` = puesto de la posición unificada (igual que la web).
+- Puntos de un Extreme/Insane: `_level_points(score_pos)`, la misma fórmula que la web.
+- Movimientos: el puesto de puntuación de antes se calcula con el orden de los demás niveles (que no cambia al mover uno): los Extreme/Insane que estaban por delante en la posición anterior. Así se evita usar la posición en lugar de la puntuación.
+- Entradas y salidas del top 150 se calculan con el puesto de puntuación (solo Extreme e Insane).
+- Los mensajes no cambian de formato salvo los puntos.
 
-## Permisos y validaciones (verificado en local)
-- Ambas funciones y los avisos comprueban `is_admin()` antes de hacer nada. Con un usuario no admin: rechazo y sin cambios en datos (4/4 en las comprobaciones).
-- `anon` no tiene permiso de ejecución en `create_level_at` ni `move_level_at`; `authenticated` sí.
-- La tabla de respaldo `fase2_function_backup` tiene RLS activado y sin permisos para `anon`, `authenticated` ni `service_role`.
-- Validaciones: nombre obligatorio; Lista + solo Easy/Medium/Hard; dificultad de la Lista entre Easy y Extreme; nivel inexistente. Todas se rechazan sin dejar datos parciales.
-- Las funciones son `SECURITY DEFINER` con `search_path = public`. Como bypasan RLS, la comprobación de `is_admin()` es la única barrera: por eso se prueba explícitamente.
+## Permisos (producción, solo lectura)
+- `announce_level` y `announce_move`: sin EXECUTE para `PUBLIC` ni `anon`. Tras la aplicación, igual para `set_level_order`.
+- `create_level_at` y `move_level_at` (nuevas): `authenticated` y el propietario. Sin `PUBLIC` ni `anon`.
+- `fase2_function_backup`: RLS activado y sin permisos para `anon`, `authenticated` ni `service_role`.
+- Ninguna función de producción referencia `set_level_order` en su código (comprobado con `prosrc`).
 
-## Atomicidad
-- `create_level_at` bloquea la tabla (`for update`), inserta, reordena y devuelve el id. Si algo falla, PostgreSQL revierte todo.
-- `move_level_at` hace lo mismo para el movimiento.
-- Probado: fallo después del insert → no queda nivel ni reordenado parcial; fallo a mitad del reordenado → el estado queda idéntico al anterior.
-- Demostrado en la base de ensayo (copia desechable) que el flujo anterior sí dejaba un nivel a medias.
-- Limitación: `set_level_order` sigue existiendo sin bloqueo, por si algún cliente antiguo lo llama. El cliente nuevo no lo usa.
-
-## Avisos con numeración unificada
-- `announce_level` y `announce_move` calculan el puesto con el conteo de toda la lista (`count(*) where (pos,id) <= …`), en lugar del conteo dentro de cada lista.
-- Verificado: los 113 niveles anuncian el mismo puesto que la web (Lista +: #108–#113). Un movimiento de la Lista + #110 → #108 anuncia "del #110 al #108".
-- Las sustituciones se aplican sobre la definición real de producción y **se detienen si el número de coincidencias no es el esperado** (patrones A, B y C). Si producción difiere de lo esperado, la transacción falla sin cambiar nada.
-
-## Aviso urgente (existe antes de esta PR)
-El cliente que está en `main` sigue insertando niveles principales con `pos: group.length + 1`. Tras la Fase 1, eso da `pos` 108, que ya ocupa la primera Lista +. Un alta de un administrador con el cliente actual crea posiciones duplicadas. Esta PR lo corrige, pero **hasta que se despliegue, cualquier alta principal con el cliente actual duplica posiciones**.
-
-## Orden de despliegue (requiere aprobación)
-1. Confirmar copia de seguridad reciente de `levels` (la de la Fase 1 sigue siendo válida si no hubo altas desde entonces).
-2. En el SQL editor de Supabase, **una sola transacción**: `begin;` + contenido de `fase2-apply.sql` + `commit;`.
-3. Desplegar el cliente (`app.js`) **inmediatamente después**, en la misma ventana. Si el cliente antiguo convive con los avisos nuevos, los movimientos de la Lista + anunciarían puestos incoherentes hasta que se despliegue el cliente.
-4. Comprobación manual por un administrador: un movimiento de prueba y revisar el aviso de Discord.
+## Procedimiento de aplicación (requiere aprobación)
+1. Copia de seguridad de `levels` y `profiles` desde el panel de Supabase.
+2. Comprobar que no hay altas ni movimientos de administración en curso.
+3. En el SQL editor, pegar y ejecutar **`fase2-apply-prod.sql`** (una sola transacción). Si algo falla, no queda nada aplicado.
+4. Desplegar `app.js` **en la misma ventana**. Mientras el cliente antiguo esté activo, sus altas en la lista principal siguen duplicando posiciones (ver "Aviso urgente").
+5. Comprobación con un administrador: una alta y un movimiento de prueba, y revisar el mensaje en Discord.
 
 ## Rollback (requiere aprobación)
-1. Revertir el commit en `main` (o redesplegar la versión anterior de `app.js`).
-2. En Supabase, en una transacción: `begin;` + `fase2-rollback.sql` + `commit;`. Restaura los avisos desde el respaldo y verifica que coinciden. La tabla de respaldo se conserva.
+1. Revertir `app.js` a la versión anterior.
+2. En el SQL editor, ejecutar **`fase2-rollback-prod.sql`**. Restaura `announce_*` desde `fase2_function_backup`, elimina `create_level_at` y `move_level_at`, y vuelve a dar EXECUTE a `PUBLIC` y `anon` sobre `set_level_order`. Comprueba que las definiciones coinciden con el respaldo. La tabla de respaldo se conserva.
+3. Comprobado en copia del staging: las funciones de avisos vuelven con el mismo hash que producción y los permisos quedan como antes.
 
-## Qué no se ha podido probar
-- **Discord real:** no hay webhook ni bot en el entorno. Los avisos se capturan con una función de prueba que sustituye a `_discord_send`.
-- **Producción:** no se ha ejecutado ninguna escritura. Las definiciones de producción se leyeron en modo solo lectura; las sustituciones no se han probado sobre la definición exacta de producción (sí sobre una réplica con los mismos patrones).
-- **PostgREST real:** el cliente llama a las funciones con nombres de parámetro `p_*`. El mapeo JSON → argumentos se ha comprobado solo con el mock, no con PostgREST real.
-- **Inicio de sesión real con Discord y RLS real** (se usa un mock).
-- **Concurrencia real** con dos administradores a la vez.
-- **Navegadores distintos de Chrome.**
+## Aviso urgente (existe en `main` antes de esta PR)
+El cliente de `main` inserta los niveles principales con `pos: group.length + 1`. Tras la Fase 1, eso asigna 108 y colisiona con la primera Lista +. **Hasta el despliegue, cada alta principal con el cliente actual duplica posiciones.** Esta PR lo corrige.
 
-## Revisión final (decisiones 1–3)
-
-**1. Easy, Medium y Hard en la lista principal.** Permitidos. Dan 0 puntos y lunas según su dificultad (`MOONS`). El cliente (`board()` y `GET levels`) ya coincide con `_player_standing` de producción, que calcula lunas por dificultad para todos los récords y puntos solo para Extreme e Insane con `score_pos`. Las tarjetas y listas admin muestran las lunas cuando la dificultad las da. Con los datos actuales no cambia ningún total, porque la lista principal solo contiene Extreme e Insane.
-
-**2. Formulario de Lista +.** La posición es la unificada. El rótulo del campo se calcula con el número real de niveles (`1–N`), sin valores fijos como 108–113. El servidor sigue aplicando el mismo criterio: vacío o 0 = final, negativo = inicio de la Lista +.
-
-**3. Compactación de `pos`.** No se compactan los huecos. Sin cambios.
-
-### Coherencia puntos / lunas / `score_pos`
-- `score_pos` coincide con el rango E/I por `pos` en los 107 niveles principales (prueba `test_fase2.js`, snapshot).
-- Pruebas lógicas: puntos, lunas, niveles y progreso idénticos por jugador (64 jugadores). 15/15.
-- Lunas de Easy/Medium/Hard en la lista principal: solo se verifican contra la lógica de `_player_standing` leída en producción (solo lectura). No hay niveles de esas dificultades en la lista principal para probarlo con datos reales.
-
-### Avisos de Discord
-- `announce_level`: los puntos se muestran solo para Extreme e Insane (patrón D, `elsif n <= 150 then`). `announce_move`: igual (patrón E, `if not l.plus then`). Ambos patrones existen una sola vez en producción (comprobado en solo lectura).
-- Limitación conocida: el número de puntos en el aviso sigue usando el contador unificado `n`. Coincide con el rango de puntos solo si todos los niveles por encima son Extreme o Insane. Queda como decisión abierta.
-
-### Permisos (solo lectura en producción)
-- `announce_level` y `announce_move`: sin EXECUTE para `anon` ni `PUBLIC`.
-- `set_level_order(bigint[])`: **EXECUTE para PUBLIC** (y por tanto para `anon`). Está protegida por `is_admin()` dentro de la función, así que no es una fuga de datos, pero conviene revocarla. El cliente ya no la usa. **No está incluida en esta fase**: propongo revocarla en una fase aparte, previa aprobación.
-- Las RPC nuevas (`create_level_at`, `move_level_at`) tienen revocado `PUBLIC` y `anon`.
-
-### Validación PostgREST (`p_*`)
-- No es posible validar contra un PostgREST real: no hay binario ni Docker activo en este entorno (el demonio de Docker no responde).
-- Mitigación: el mapeo JSON → argumentos (nombres exactos, sensibles a mayúsculas) ya lo usa la app en producción con `rpc/announce_level` (`p_id`). Las RPC nuevas siguen la misma convención. Verificación recomendada antes del despliegue: una llamada de prueba a `rpc/create_level_at` y `rpc/move_level_at` en un entorno de staging, si se habilita uno.
-
-### Suites tras los cambios
-- `test_fase2.js`: 15/15
-- `visual_test.py`: 29/29
-- `tests-apply.sql`: 8/8 (réplicas de los `announce_*` ahora incluyen los fragmentos de puntos)
-- `tests-local.sql`: 13/13
-- `tests-hardening.sql`: 3/3
-- `tests-concurrency.sh`: sin cambios desde la última ejecución
+## Limitaciones pendientes
+1. **Staging de Supabase no disponible.** La prueba de PostgREST es sobre PostgreSQL 16 y PostgREST 12.2.3 locales. Supabase aloja su propio PostgREST detrás de su gateway y su versión puede diferir. Falta una prueba en un proyecto de Supabase dedicado (ramas requieren plan Pro; crear un proyecto requiere aprobación).
+2. **RLS no replicado** en staging: las pruebas no cubren políticas de tablas.
+3. **Discord real no probado**: los mensajes se capturan en `test_sent`.
+4. **Concurrencia**: probada con dos sesiones locales; no con dos administradores reales.
+5. **Puntos en los avisos de movimiento** dependen del orden de los demás niveles (uso de `ORDER BY pos, id`). Es correcto mientras `pos` mantenga el orden unificado (siempre se cumple con los RPC nuevos y con los huecos, que no alteran el orden).
+6. **Niveles de lunas en la lista principal** no muestran las lunas en el aviso de alta ni de movimiento (no se pidió). Se pueden añadir si se aprueba.
+7. **`set_level_order`** sigue disponible para `authenticated` (no se revocó porque lo pediste así); su protección es `is_admin()` dentro de la función.
+8. **Compactación de `pos`**: no se hace (decisión tomada).
+9. **Bot de Discord y token**: el token del bot sigue en claro en `app_config`. Se recomienda rotarlo; no se ha hecho.

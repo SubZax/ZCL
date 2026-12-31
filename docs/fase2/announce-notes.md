@@ -1,45 +1,26 @@
-# announce_move y announce_level: comportamiento actual y adaptación futura
+# Avisos de Discord: antes y después de la Fase 2
 
-Definiciones leídas (solo lectura) de la base de producción.
+## Antes (producción hoy)
+- **Numeración por lista**: `count(*) where x.plus = l.plus and (x.pos, x.id) <= (l.pos, l.id)`. La Lista + empezaba en #1, mientras la web la numera desde #108. El aviso de la Lista + no coincidía con la web.
+- **Puntos**: se mostraban para cualquier nivel de la lista principal con puesto ≤ 150, calculados con la posición (`n`), no con `score_pos`. Un nivel fácil de la principal habría mostrado puntos.
+- **Top 150**: el "entra/sale del top 150" usaba toda la lista principal, no solo Extreme e Insane.
+- **Movimientos**: `pts_old` usaba el puesto de la lista anterior, no el de puntuación.
 
-## Cómo calculan el puesto
-Ambas funciones calculan el puesto así:
+## Después (`announce-functions.sql`)
+- **Numeración unificada**: `count(*) where (x.pos, x.id) <= (l.pos, l.id)`, igual que la web. Lista + en #108 en adelante.
+- **Vecinos**: el nivel que baja o sube se busca en la numeración unificada (sin `x.plus = l.plus`).
+- **Puntos solo para Extreme e Insane**:
+  - Alta: `_level_points(score_pos)`.
+  - Movimiento: `pts_old` = `_level_points(puesto de puntuación de antes)`, `pts_new` = `_level_points(score_pos)`.
+  - Puesto de puntuación de antes: los Extreme/Insane que estaban por delante en la posición anterior. Como el orden de los demás niveles no cambia al mover uno, se obtiene con los primeros `p_from - 1` niveles de la numeración unificada, sin contar el nivel movido.
+- **Top 150**: entra/sale calculado con el puesto de puntuación (Extreme/Insane), con los nombres que ocupan el puesto 150 o 151 tras el movimiento.
+- **Niveles de lunas** (Easy, Medium, Hard): sin campo de puntos en el aviso de movimiento ni en el de alta. En el alta de la Lista + se mantiene el campo de lunas.
+- El resto del formato (títulos, colores, miniaturas, campos "Antes/Ahora" y "Posición/ID") no cambia.
 
-    n = count(*) from levels x where x.plus = l.plus and (x.pos, x.id) <= (l.pos, l.id)
-
-Es decir, **el puesto dentro de su propia lista** (principal o Lista +). Para la Lista +, el primer nivel da `n = 1`.
-
-`announce_move(p_id, p_from)` compara `n` con `p_from` (el puesto de origen que envía el cliente).
-
-## Qué ve la comunidad hoy (verificado en la base de ensayo)
-
-| Nivel | pos | n que usa Discord | Puesto que muestra la web |
-|---|---|---|---|
-| Sakupen Egg (Lista +) | 108 | 1 | 108 |
-| Death Moon (Lista +) | 109 | 2 | 109 |
-| The Lightning Road (Lista +) | 113 | 6 | 113 |
-| Windy Landscape (principal) | 107 | 107 | 107 |
-
-Los avisos de la Lista principal coinciden con la web. **Los avisos de la Lista + no coinciden desde esta PR**: la web muestra 108–113, mientras que Discord seguiría diciendo #1–#6. Antes de esta PR coincidían (ambos usaban puesto dentro de la Lista +).
-
-## Qué envía el cliente
-`PUT levels/move` envía `p_from` = puesto de origen **dentro de su lista** (`i - lo + 1`), por lo que el aviso de movimiento sigue siendo coherente consigo mismo (ambos en numeración de lista). El aviso de alta (`announce_level`) no recibe puesto: lo calcula la función.
-
-## Adaptación (implementada en fase2-apply.sql; NO aplicada a producción)
-Para que Discord use la misma numeración que la web:
-
-1. En `announce_level` y `announce_move`, sustituir la expresión de `n` por el conteo unificado:
-
-       n = count(*) from levels x where (x.pos, x.id) <= (l.pos, l.id)
-
-   Comprobado en la base de ensayo: esta expresión coincide con el puesto mostrado en la web para todos los niveles (columna `puesto_mostrado_web`).
-
-2. No hay más cambios de lógica: las comparaciones del top 150 ya usan solo la lista principal (`not x.plus`).
-3. El cliente debe enviar `p_from` **unificado** (`i + 1`) en el mismo despliegue.
-4. Los textos "sube/baja del #X al #Y" pasarán a mostrar puestos unificados (p. ej. "#110 → #108" en la Lista +).
-
-Riesgo: cambiar solo una de las dos partes (cliente o función) produce avisos incoherentes. Ambos cambios deben desplegarse juntos.
-
-## Lo que no se ha podido probar
-- No se han enviado mensajes reales a Discord (no hay webhook ni bot en el entorno de prueba). La descripción se ha verificado leyendo la definición y con consultas equivalentes.
-- No se ha probado la función real en producción (no se ejecutó ninguna llamada de escritura).
+## Verificación
+- `staging/tests-staging-announce.sql` (10 comprobaciones) con las funciones reales de producción, como rol `authenticated`:
+  - Un fácil en la principal no muestra puntos ni altera las puntuaciones de Extreme/Insane.
+  - Un Extreme en la posición unificada #2 (puesto de puntuación 1) muestra 150 pts, no el puesto #2.
+  - Movimiento: "150 → 116.48" con el puesto de puntuación de antes.
+  - Cruces del top 150 en ambos sentidos, con los nombres correctos.
+- Control negativo: con la lógica antigua la prueba falla en la primera comprobación de puntos.
