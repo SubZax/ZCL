@@ -119,6 +119,22 @@ check("P21 admin set_level_order (grant authenticated conservado)", s in (200, 2
 s, t = req("GET", "/levels?select=id,name&limit=1", "anon")
 check("P22 anon puede leer levels (regresión lectura)", s == 200, f"HTTP {s} {t[:80]}")
 
+# ---- 7. RLS (políticas de producción replicadas en staging, ver 12-prod-rls.sql)
+pos_b = psql(f"select pos from levels where id={id_b}")
+s, t = req("PATCH", f"/levels?id=eq.{id_b}", "anon", {"pos": 999})
+check("P23 anon UPDATE levels sin efecto (RLS)", psql(f"select pos from levels where id={id_b}") == pos_b, f"HTTP {s} {t[:100]}")
+s, t = req("POST", "/levels", "anon", {"name": "RLS-ANON", "pos": 1, "plus": False})
+check("P24 anon INSERT levels denegado (privilegio de tabla o RLS)", s in (401, 403) and ("row-level security" in t or "permission denied" in t), f"HTTP {s} {t[:120]}")
+s, t = req("POST", "/levels", "noadmin", {"name": "RLS-NOADMIN", "pos": 1, "plus": False})
+check("P25 no admin INSERT levels denegado (RLS)", s in (401, 403) and "row-level security" in t, f"HTTP {s} {t[:120]}")
+s, t = req("PATCH", f"/levels?id=eq.{id_b}", "noadmin", {"pos": 998})
+check("P26 no admin UPDATE levels sin efecto (RLS)", psql(f"select pos from levels where id={id_b}") == pos_b, f"HTTP {s} {t[:100]}")
+s, t = req("PATCH", f"/levels?id=eq.{id_b}&plus=eq.false", "admin", {"video": "https://youtu.be/rlsTEST00000"})
+check("P27 admin PATCH levels funciona (regresión AUTO_AR / edición)", s in (200, 204) and psql(f"select video from levels where id={id_b}") == "https://youtu.be/rlsTEST00000", f"HTTP {s} {t[:100]}")
+s, t = req("GET", "/app_config?select=key", "anon")
+check("P28 anon no ve app_config (sin privilegio; si lo hubiera, RLS sin políticas: 0 filas)", (s in (401, 403) and "permission denied" in t) or (s == 200 and t.strip() == "[]"), f"HTTP {s} {t[:100]}")
+check("P29 no quedaron filas RLS-* de pruebas", psql("select count(*) from levels where name like 'RLS-%'") == "0", "")
+
 # ---- Resumen
 w = max(len(r[0]) for r in results)
 for name, st, det in results:

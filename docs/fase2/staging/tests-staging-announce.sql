@@ -129,6 +129,40 @@ begin
   perform set_config('request.jwt.claims', '{"sub":"11111111-2222-3333-4444-555555555555","role":"authenticated"}', true);
   if fails = 0 then raise notice 'PASS T9: no admin rechazado en crear y anunciar'; end if;
 
+  -- T10: alta de Medium en la lista principal: muestra lunas, sin puntos; puntuaciones E/I intactas
+  snap := public._t_ei_scores();
+  vp := public.create_level_at('TEST-MED-MAIN', '', '', '', false, 'Medium Demon', null, null);
+  perform public.announce_level(vp);
+  e := public._t_last_embed();
+  if public._t_field(e, 'Lunas') is distinct from '🌙 2' then raise exception 'FAIL T10a: Lunas %', public._t_field(e, 'Lunas'); end if;
+  if public._t_field(e, 'Dificultad') is distinct from 'Medium Demon' then raise exception 'FAIL T10b: Dificultad %', public._t_field(e, 'Dificultad'); end if;
+  if public._t_field(e, 'Puntos') is not null then raise exception 'FAIL T10c: Medium de principal con Puntos'; end if;
+  if public._t_ei_scores() is distinct from snap then raise exception 'FAIL T10d: cambió la puntuación E/I'; end if;
+  raise notice 'PASS T10: alta Medium en principal muestra 🌙 2 y no muestra puntos';
+
+  -- T11: movimiento de ese Medium: el aviso también muestra sus lunas
+  r := public.move_level_at(vp, 2);
+  perform public.announce_move(vp, (r->>'from')::int);
+  e := public._t_last_embed();
+  if public._t_field(e, 'Lunas') is distinct from '🌙 2' then raise exception 'FAIL T11a: Lunas %', public._t_field(e, 'Lunas'); end if;
+  if public._t_field(e, 'Puntos') is not null then raise exception 'FAIL T11b: movimiento de Medium con Puntos'; end if;
+  raise notice 'PASS T11: movimiento de Medium muestra 🌙 2 y no muestra puntos';
+
+  -- T12: Lista + Hard, movimiento: el aviso muestra 🌙 3
+  vp := public.create_level_at('TEST-PLUS-HARD', '', '', '', true, 'Hard Demon', null, null);
+  r := public.move_level_at(vp, 1);
+  perform public.announce_move(vp, (r->>'from')::int);
+  e := public._t_last_embed();
+  if public._t_field(e, 'Lunas') is distinct from '🌙 3' then raise exception 'FAIL T12a: Lunas %', public._t_field(e, 'Lunas'); end if;
+  raise notice 'PASS T12: movimiento de Lista + Hard muestra 🌙 3';
+
+  -- T13: Insane no muestra lunas (regresión)
+  vp := public.create_level_at('TEST-INS-MAIN', '', '', '', false, 'Insane Demon', null, null);
+  perform public.announce_level(vp);
+  e := public._t_last_embed();
+  if public._t_field(e, 'Lunas') is not null then raise exception 'FAIL T13: Insane con lunas'; end if;
+  raise notice 'PASS T13: Insane no muestra lunas';
+
   if fails > 0 then raise exception 'FAIL: % comprobaciones de permisos', fails; end if;
 end $t$;
 

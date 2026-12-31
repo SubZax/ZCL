@@ -149,12 +149,15 @@ begin
   fields := jsonb_build_array(
     jsonb_build_object('name', 'Posición', 'value', '#' || n, 'inline', true),
     jsonb_build_object('name', 'ID', 'value', coalesce(nullif(l.gd_id, ''), '—'), 'inline', true));
-  if l.plus then
-    moons := case l.difficulty when 'Easy Demon' then 1 when 'Medium Demon' then 2 when 'Hard Demon' then 3 else 0 end;
+  -- lunas: Easy 1, Medium 2, Hard 3 (lista principal y Lista +)
+  moons := case l.difficulty when 'Easy Demon' then 1 when 'Medium Demon' then 2 when 'Hard Demon' then 3 else 0 end;
+  if l.plus or moons > 0 then
     fields := fields || jsonb_build_array(
       jsonb_build_object('name', 'Dificultad', 'value', coalesce(l.difficulty, '—'), 'inline', true),
       jsonb_build_object('name', 'Lunas', 'value', '🌙 ' || moons, 'inline', true));
-  elsif l.difficulty in ('Extreme Demon', 'Insane Demon') and l.score_pos between 1 and 150 then
+  end if;
+  -- puntos: solo Extreme e Insane de la lista principal, con su puesto de puntuación (score_pos)
+  if not l.plus and l.difficulty in ('Extreme Demon', 'Insane Demon') and l.score_pos between 1 and 150 then
     -- misma fórmula que la web, aplicada al puesto de puntuación (score_pos)
     pts := public._level_points(l.score_pos);
     fields := fields || jsonb_build_array(jsonb_build_object('name', 'Puntos', 'value', pts::text, 'inline', true));
@@ -173,7 +176,7 @@ create or replace function public.announce_move(p_id bigint, p_from integer)
 returns void language plpgsql security definer set search_path = public as $$
 declare
   l record; n int; other_name text; cnt int; site text; vid text; descr text; fields jsonb;
-  top_name text; ks int; s_old int; s_new int; pts_old numeric; pts_new numeric;
+  top_name text; ks int; s_old int; s_new int; pts_old numeric; pts_new numeric; moons int;
 begin
   if not public.is_admin() then raise exception 'Solo administradores.'; end if;
   select * into l from public.levels where id = p_id;
@@ -228,6 +231,12 @@ begin
       descr := descr || E'\n📈 **' || l.name || '** entra al top 150';
       if top_name is not null then descr := descr || E'\n📉 **' || top_name || '** sale del top 150 y deja de dar puntos'; end if;
     end if;
+  end if;
+
+  -- lunas del nivel (Easy 1, Medium 2, Hard 3), en cualquiera de las dos listas; no afectan a los puntos
+  moons := case l.difficulty when 'Easy Demon' then 1 when 'Medium Demon' then 2 when 'Hard Demon' then 3 else 0 end;
+  if moons > 0 then
+    fields := fields || jsonb_build_array(jsonb_build_object('name', 'Lunas', 'value', '🌙 ' || moons, 'inline', true));
   end if;
 
   select value into site from public.app_config where key = 'site_url';
