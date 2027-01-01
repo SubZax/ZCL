@@ -1,6 +1,6 @@
 # Fase 2 — Lista unificada, altas y movimientos atómicos, avisos de Discord
 
-**Estado: lista para revisión. NO aplicada en producción. Sin merge ni despliegue. Pendiente de aprobación explícita.**
+**Estado (31/12/2026): desplegada.** Migración `fase2_unified_list_atomic_ops` aplicada en producción, PR #1 fusionado en `main` (commit `7475bee`) y frontend publicado en GitHub Pages. Token de Discord movido a Vault; **rotación pendiente** (ver `docs/security/discord-token-vault.md`).
 
 ## Qué cambia
 1. **Altas y movimientos atómicos.** `create_level_at` y `move_level_at` insertan/mueven y reordenan en una sola transacción, con bloqueo de tabla y comprobación de `is_admin()`. Sustituyen al flujo anterior de dos llamadas (insert + reordenado), que podía dejar un nivel a medias.

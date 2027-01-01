@@ -1,6 +1,9 @@
 # Token del bot de Discord: traslado a Vault y rotación
 
-**Estado: procedimiento preparado. No ejecutado. Requiere aprobación explícita.**
+**Estado (31/12/2026):**
+- Hecho en producción: fases A y B (sin rotar). El token está en Vault (`discord_bot_token`, copiado dentro de la base de datos con `vault.create_secret`, sin mostrar el valor; comprobado idéntico a `app_config`). `_discord_bot_token()` lee Vault y cae a `app_config` si Vault falla. `_discord_send` y la función Edge `discord-bot` v4 leen el token por `_discord_bot_token()` / `discord_bot_token_for_service()`.
+- Pendiente (requiere al propietario del Discord Developer Portal): **fase C, rotar el token**, y después fase D, borrar la fila de `app_config`. Hasta entonces el token antiguo sigue en `app_config` como respaldo y sigue siendo válido.
+- Desviación respecto al principio 2: el valor no pasó por el chat ni por el panel; se copió en el servidor con una consulta sin literales. Queda registrado aquí.
 
 ## Qué se guarda hoy y dónde
 - `app_config.discord_bot_token`: token del bot en texto plano. Lo leen `_discord_send` (avisos de Fase 2 y de la Fase 1) y la función Edge `discord-bot` (comandos `/enviar` y diagnóstico).
@@ -17,7 +20,7 @@
 ## Qué cambia en el código
 - `docs/security/vault-discord-token.sql`: crea `_discord_bot_token()` (Vault con respaldo temporal a `app_config`) y `discord_bot_token_for_service()` (solo `service_role`), y actualiza `_discord_send`. El resto del cuerpo de `_discord_send` no cambia.
 - `docs/security/vault-discord-token-rollback.sql`: vuelve a la definición original.
-- Función Edge `discord-bot` (fuera del repositorio; hay que redesplegarla): en `config()`, leer el token con `db('rpc/discord_bot_token_for_service', { method: 'POST', body: {} })` en vez de `app_config`. Así el token no vuelve a `app_config` ni se expone a `anon`. La función sigue usando la clave secreta de Supabase que ya tiene.
+- Función Edge `discord-bot`: código en `docs/security/edge/discord-bot/index.ts` (versión desplegada 4, `verify_jwt: false`, igual que antes). En `config()` lee el token con `rpc/discord_bot_token_for_service`; si falla, usa `app_config`. La función sigue usando la clave secreta de Supabase que ya tiene.
 
 ## Procedimiento
 
@@ -51,7 +54,7 @@
 Si el valor anterior se ha visto fuera de Supabase (chat, capturas, historial), tratarlo como comprometido: rotar en Discord igualmente y revisar los mensajes enviados desde el bot en el canal de avisos.
 
 ## Revisión de la imagen versionada
-El repositorio contiene `img/secreto.png`. No se ha abierto para este procedimiento. **Revisar antes de cualquier cambio** y, si contiene algo sensible, retirarla del repositorio y de su historial.
+El repositorio contiene `img/secreto.png`. No se ha abierto para este procedimiento. Revisada el 31/12/2026: es el icono de la web (128×128 px, sin texto ni credenciales). No requiere cambios.
 
 ## Rollback
 1. Si el bot deja de funcionar tras el punto 7: pegar de nuevo el token anterior **solo si** no se ha rotado; si ya se rotó, pegar el nuevo token en Vault (el anterior no sirve).
