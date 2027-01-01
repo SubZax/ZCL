@@ -2,8 +2,8 @@
 // Bot de Discord de ZambranoGD's Community List (Supabase Edge Function)
 //
 // Comandos:
-//   /enviar record        → récord o progreso de la Lista
-//   /enviar record-plus   → récord o progreso de la Lista +
+//   /enviar record        → récord o progreso de la lista única (Easy, Medium y Hard Demon también dan lunas)
+//   /enviar record-plus   → alias antiguo de record, solo mientras no se vuelvan a registrar los comandos
 //   /enviar nivel         → nivel para Community Levels
 // Los envíos quedan pendientes y los admins los revisan en la página.
 //
@@ -108,17 +108,16 @@ async function handle(i: any) {
     'Para enviar desde Discord, entra **una vez** en la página con el botón **Continuar con Discord**.',
     `${site}#/login`, '', 'Así tus récords quedarán en tu perfil. Después vuelve a usar el comando.'], site + '#/login');
 
-  if (sub?.name === 'record' || sub?.name === 'record-plus') {
-    const plus = sub.name === 'record-plus', level = String(o.nivel || '').trim().slice(0, 60), video = String(o.video || '').trim(), percent = Math.round(+(o.porcentaje ?? 0));
+  if (sub?.name === 'record' || sub?.name === 'record-plus') { // record-plus: alias antiguo (la Lista + ya no existe)
+    const level = String(o.nivel || '').trim().slice(0, 60), video = String(o.video || '').trim(), percent = Math.round(+(o.porcentaje ?? 0));
     if (!level) return embed(false, 'Falta el nivel', ['Escribe el nombre del nivel.']);
     if (!(percent >= 1 && percent <= 100)) return embed(false, 'Porcentaje no válido', ['El porcentaje debe estar entre 1 y 100.']);
     if (percent <= 60) return embed(false, 'Progreso muy bajo', ['Los progresos deben ser superiores al 60 % (regla 3).']);
     if (!/^https?:\/\/\S+$/.test(video) || video.length > 300) return embed(false, 'Vídeo no válido', ['Añade un enlace de vídeo válido (https://...).']);
-    const lv = (await levels()).find(l => !!l.plus === plus && norm(l.name) === norm(level));
-    if (plus && !lv) return embed(false, 'Ese nivel no está en la Lista +', ['Elige uno de la lista que aparece al escribir.']);
+    const lv = (await levels()).find(l => norm(l.name) === norm(level));
     await db('submissions', { method: 'POST', prefer: 'return=minimal', body: {
-      user_id: pr.id, level_name: lv?.name || level, percent, video, notes: String(o.notas || '').trim().slice(0, 300), source: 'discord', ...(plus ? { plus: true } : {}) } });
-    return embed(true, plus ? 'Récord de la Lista + enviado' : 'Récord enviado', [
+      user_id: pr.id, level_name: lv?.name || level, percent, video, notes: String(o.notas || '').trim().slice(0, 300), source: 'discord' } });
+    return embed(true, 'Récord enviado', [
       `**${lv?.name || level}** — ${percent === 100 ? '100 % (completado)' : percent + ' % (progreso)'}`,
       `Jugador: **${pr.username}**`, '', 'Los admins lo revisarán en la página. Te avisaremos en las notificaciones de la web.'], site + '#/submit');
   }
@@ -132,15 +131,15 @@ async function handle(i: any) {
     return embed(true, 'Nivel enviado', [`**${name}** por ${creator} · ID ${gd} · ${diff}`, '', 'Los admins lo revisarán. Si lo aprueban aparecerá en Community Levels.',
       '*Recuerda: solo niveles tuyos o en los que participaste (regla 4).*'], site + '#/community');
   }
-  return embed(false, 'Comando desconocido', ['Usa /enviar record, /enviar record-plus o /enviar nivel.']);
+  return embed(false, 'Comando desconocido', ['Usa /enviar record o /enviar nivel.']);
 }
 async function autocomplete(i: any) {
   const sub = i.data?.options?.[0], focused = (sub?.options || []).find((x: any) => x.focused);
   if (!focused || focused.name !== 'nivel') return [];
-  const plus = sub.name === 'record-plus', q = norm(focused.value);
-  return (await levels()).filter(l => !!l.plus === plus).map((l, k) => ({ l, pos: k + 1 })) // el puesto dentro de su lista
+  const q = norm(focused.value);
+  return (await levels()).map((l, k) => ({ l, pos: k + 1 })) // el puesto dentro de la lista única
     .filter(({ l }) => !q || norm(l.name).includes(q)).slice(0, 25)
-    .map(({ l, pos }) => ({ name: `#${pos} ${l.name}${plus && l.difficulty ? ' · ' + l.difficulty : ''}`.slice(0, 100), value: l.name.slice(0, 100) }));
+    .map(({ l, pos }) => ({ name: `#${pos} ${l.name}${l.difficulty ? ' · ' + l.difficulty : ''}`.slice(0, 100), value: l.name.slice(0, 100) }));
 }
 
 // ---------- Registro de comandos (lo pulsa un admin desde el panel de la página) ----------
@@ -149,11 +148,6 @@ const COMMANDS = [{
   options: [
     { type: 1, name: 'record', description: 'Récord o progreso de un nivel de la Lista', options: [
       { type: 3, name: 'nivel', description: 'Nombre del nivel', required: true, autocomplete: true, max_length: 60 },
-      { type: 4, name: 'porcentaje', description: '100 = completado. Los progresos deben ser de 61 % o más', required: true, min_value: 61, max_value: 100 },
-      { type: 3, name: 'video', description: 'Enlace del vídeo (https://...)', required: true, max_length: 300 },
-      { type: 3, name: 'notas', description: 'Notas para los admins (opcional)', required: false, max_length: 300 }] },
-    { type: 1, name: 'record-plus', description: 'Récord o progreso de un nivel de la Lista + (da lunas)', options: [
-      { type: 3, name: 'nivel', description: 'Nivel de la Lista +', required: true, autocomplete: true, max_length: 60 },
       { type: 4, name: 'porcentaje', description: '100 = completado. Los progresos deben ser de 61 % o más', required: true, min_value: 61, max_value: 100 },
       { type: 3, name: 'video', description: 'Enlace del vídeo (https://...)', required: true, max_length: 300 },
       { type: 3, name: 'notas', description: 'Notas para los admins (opcional)', required: false, max_length: 300 }] },
