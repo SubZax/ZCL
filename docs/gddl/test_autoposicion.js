@@ -28,4 +28,12 @@ assert.ok(previewMoves(d).every(m => d.find(x => x.id === m.id).difficulty !== '
 const once = autoposition(d).map(m => ({ ...d.find(x => x.id === m.id), pos: m.to }));
 assert.strictEqual(previewMoves(once).length, 0); ok('idempotente: segunda pasada sin cambios');
 
-console.log(`\nRESUMEN autoposicionamiento: ${n}/6 OK`);
+// 7. Insane Demon entra en el reordenamiento
+const e = [L(1, 1, 'Insane Demon', 3), L(2, 2, 'Hard Demon', 30)];
+assert.deepStrictEqual(Object.fromEntries(autoposition(e).map(m => [m.id, m.to])), { 1: 2, 2: 1 }); ok('Insane Demon se reordena por rating');
+
+// 8. Insane con puesto en la AREDL: no se reordena (pero conserva su rating en los datos)
+const f = [{ ...L(1, 1, 'Insane Demon', 3), aredlPos: 250 }, L(2, 2, 'Hard Demon', 30)];
+assert.deepStrictEqual(Object.fromEntries(autoposition(f).map(m => [m.id, m.to])), { 1: 1, 2: 2 }); ok('Insane con puesto AREDL: excluido, su puesto se conserva');
+
+console.log(`\nRESUMEN autoposicionamiento: ${n}/8 OK`);

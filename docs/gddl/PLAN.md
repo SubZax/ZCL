@@ -8,7 +8,7 @@ Estado: **sin implementar contra la API.** Solo está listo el algoritmo de auto
 - Límite publicado: 100 peticiones por minuto. La clave, si la hay, va en secretos de Edge Functions.
 
 ## Decisiones pendientes
-1. **Conflicto con la puntuación:** Insane Demon está en el cálculo de puntos (`score_pos`, junto a Extreme). Si el autoposicionamiento mueve un Insane, cambian sus puntos y los de otros jugadores. La especificación pide no interferir con la puntuación. Hay que decidir si Insane entra o se excluye.
+1. **Decidido:** Insane Demon entra en el autoposicionamiento. Excepción: un nivel con puesto en la AREDL no se reordena, aunque sea Insane, pero sí recibe rating y tier. Consecuencia: si un Insane cambia de puesto, cambian sus puntos y los de otros jugadores (`score_pos`).
 2. Esquema real de la respuesta de la v4 (campos y tipos).
 3. Existencia y forma de la clave de API.
 
