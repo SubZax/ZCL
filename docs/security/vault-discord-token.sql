@@ -12,7 +12,11 @@ create or replace function public._discord_bot_token() returns text
 language plpgsql stable security definer set search_path = public as $$
 declare t text;
 begin
-  select ds.decrypted_secret into t from vault.decrypted_secrets ds where ds.name = 'discord_bot_token';
+  begin
+    select ds.decrypted_secret into t from vault.decrypted_secrets ds where ds.name = 'discord_bot_token';
+  exception when others then
+    t := null; -- si Vault no responde, no se pierden los avisos: se usa la copia de transición
+  end;
   if t is null then
     -- transición: solo mientras el secreto no esté en Vault. Se borra la fila al final del procedimiento.
     select c.value into t from public.app_config c where c.key = 'discord_bot_token';
