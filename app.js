@@ -13,8 +13,9 @@ const store = (() => { try { const t = '__t'; localStorage.setItem(t, t); localS
 let S = (() => { try { return JSON.parse(store.getItem('sb') || 'null'); } catch { return null; } })(), DB = null, DBt = 0, loginError = '', PT = '', CL = {};
 const AUTH_URL = `${SB}/auth/v1/authorize?provider=discord&redirect_to=${encodeURIComponent(SITE)}`;
 const DIFFS = ['Auto', 'Easy', 'Normal', 'Hard', 'Harder', 'Insane', 'Easy Demon', 'Medium Demon', 'Hard Demon', 'Insane Demon', 'Extreme Demon'];
-// Lunas que da cada nivel Easy, Medium o Hard Demon al completarlo al 100% (se pueden cambiar)
-const MOONS = { 'Easy Demon': 1, 'Medium Demon': 2, 'Hard Demon': 3 };
+// Lunas de Easy, Medium y Hard Demon (al 100%): curva entre ellos según su posición en la lista. El primero vale 65 y el último, 1. Misma regla en la base de datos (_level_moons).
+const MOON_DIFFS = ['Easy Demon', 'Medium Demon', 'Hard Demon'];
+const moonMap = levels => { const e = levels.filter(l => MOON_DIFFS.includes(l.difficulty)).sort((a, b) => a.pos - b.pos || a.id - b.id), n = e.length; return new Map(e.map((l, i) => [l.id, n <= 1 ? 65 : Math.round(1 + 64 * Math.pow((n - 1 - i) / (n - 1), 1.5))])); };
 const DEMONS = DIFFS.slice(6); // dificultades de la lista única (Easy Demon → Extreme Demon)
 const REASONS = ['Hacks o cheats', 'Récord falso', 'Spam o flood', 'Insultos o acoso', 'Suplantación de identidad', 'Otro'];
 const YT = /^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//;
@@ -133,9 +134,9 @@ const loadDB = async () => {
 const lv = l => ({ id: l.id, name: l.name, creator: l.creator || '', gdId: l.gd_id || '', video: l.video || '', aredlPos: l.aredl_pos || null, added: l.created_at || null });
 const board = db => {
   const meta = Object.fromEntries(db.meta.map(m => [m.key, m])), t = {}, get = (n, av) => (t[norm(n)] ||= { name: n, avatar: av || '', levelPts: 0, moons: 0, levels: [], progress: [] });
-  const rank = unifiedRank(db.levels);
+  const rank = unifiedRank(db.levels), moons = moonMap(db.levels);
   db.levels.forEach(l => db.records.filter(r => r.level_id === l.id).forEach(r => {
-    const p = get(r.player, r.avatar_url), mo = r.percent === 100 ? (MOONS[l.difficulty] || 0) : 0, e = { id: l.id, name: l.name, position: rank.get(l.id), percent: r.percent, points: r.percent === 100 ? points(l.score_pos) : 0, moons: mo, video: r.video || '', lvideo: l.video || '', rid: r.id, difficulty: l.difficulty || '' };
+    const p = get(r.player, r.avatar_url), mo = r.percent === 100 ? (moons.get(l.id) || 0) : 0, e = { id: l.id, name: l.name, position: rank.get(l.id), percent: r.percent, points: r.percent === 100 ? points(l.score_pos) : 0, moons: mo, video: r.video || '', lvideo: l.video || '', rid: r.id, difficulty: l.difficulty || '' };
     if (r.percent === 100) { p.levels.push(e); p.levelPts += e.points; p.moons += mo; } else p.progress.push(e); // solo el 100% da puntos; las lunas dependen solo de la dificultad
   }));
   return Object.entries(t).map(([k, p]) => {
@@ -249,9 +250,9 @@ const H = {
   'DELETE dms': async x => { need(); const d = await rest(`dms?id=eq.${+x.id}&sender_id=eq.${me.id}`, { method: 'DELETE', headers: rep }); if (!d?.length) throw new Error('No se pudo eliminar el mensaje.'); return { ok: true }; },
   'GET users': async x => { const [u] = await rest(`profiles?select=id,username,avatar_url&username_lc=eq.${enc(x.key)}`); if (!u) throw new Error('No existe ningún usuario con ese nombre.'); return u; },
   'GET levels': async () => { // todos los niveles de la lista única, con su puesto
-    const db = await loadDB(), rank = unifiedRank(db.levels);
+    const db = await loadDB(), rank = unifiedRank(db.levels), mm = moonMap(db.levels);
     return db.levels.map(l => {
-      return { ...lv(l), difficulty: l.difficulty || '', position: rank.get(l.id), points: points(l.score_pos), moons: MOONS[l.difficulty] || 0,
+      return { ...lv(l), difficulty: l.difficulty || '', position: rank.get(l.id), points: points(l.score_pos), moons: mm.get(l.id) || 0,
         victors: db.records.filter(r => r.level_id === l.id).map(r => ({ id: r.id, user: r.player, video: r.video || '', percent: r.percent, avatar: r.avatar_url || '' })).sort((a, b) => b.percent - a.percent) };
     });
   },
@@ -582,7 +583,7 @@ const AREDL_ICON = '<svg class="aric" viewBox="0 0 24 24" width="15" height="15"
 // Qué hay que cambiar en la Lista: en la AREDL → Extreme Demon (y su puesto); fuera de la AREDL → Insane Demon.
 // Si un admin puso a mano Easy, Medium, Hard o Insane Demon a un nivel que no está en la AREDL, se respeta.
 const aredlPlan = (L, main) => main.map(l => {
-  if (MOONS[l.difficulty]) return null; // Easy, Medium y Hard Demon: la AREDL nunca les cambia la dificultad
+  if (MOON_DIFFS.includes(l.difficulty)) return null; // Easy, Medium y Hard Demon: la AREDL nunca les cambia la dificultad
   const h = aredlMatch(L, l.name, l.gdId);
   if (h) return l.difficulty === 'Extreme Demon' && l.aredlPos === h.position ? null : { id: l.id, difficulty: 'Extreme Demon', aredlPos: h.position };
   return !l.difficulty || l.difficulty === 'Extreme Demon' ? { id: l.id, difficulty: 'Insane Demon', aredlPos: null } : null;

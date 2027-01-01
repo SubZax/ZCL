@@ -6,11 +6,12 @@ const [, , OLD_PATH, NEW_PATH, SNAP_PATH, BASE_PATH] = process.argv;
 const snap = JSON.parse(fs.readFileSync(SNAP_PATH, "utf8")), base = JSON.parse(fs.readFileSync(BASE_PATH, "utf8")).baseline;
 const lines = src => src.split('\n');
 const line = (src, prefix) => { const l = lines(src).find(x => x.startsWith(prefix)); assert(l, 'falta ' + prefix); return l; };
+const opt = (src, prefix) => lines(src).find(x => x.startsWith(prefix)) || '';
 const slice = (src, a, b) => { const i = src.indexOf(a); assert(i >= 0, 'falta ' + a); const j = src.indexOf(b, i); assert(j > i, 'falta ' + b); return src.slice(i, j); };
 const load = path => {
   const src = fs.readFileSync(path, 'utf8');
   const parts = [
-    line(src, 'const MOONS'), line(src, 'const DIFFS'), line(src, 'const DEMONS'), line(src, 'const norm'), line(src, 'const POINTS_MAX'), line(src, 'const points'),
+    opt(src, 'const MOONS'), opt(src, 'const MOON_DIFFS'), opt(src, 'const moonMap'), line(src, 'const DIFFS'), line(src, 'const DEMONS'), line(src, 'const norm'), line(src, 'const POINTS_MAX'), line(src, 'const points'),
     line(src, 'const aKey'),
     slice(src, 'const board = db', 'const hardest'),
     slice(src, 'const unified', 'const review') ,
@@ -19,7 +20,7 @@ const load = path => {
   ];
   const body = parts.join('\n');
   // DEMONS/DIFFS necesitan su definición completa; solo se usan en la parte de sugerencias, no aquí.
-  return new Function(body + '\nreturn { MOONS, points, board, unified, unifiedRank, aredlMatch, aredlPlan };')();
+  return new Function(body + '\nreturn { MOON_DIFFS: typeof MOON_DIFFS !== "undefined" ? MOON_DIFFS : [], moonMap: typeof moonMap !== "undefined" ? moonMap : null, points, board, unified, unifiedRank, aredlMatch, aredlPlan };')();
 };
 const OLD = load(OLD_PATH), NEW = load(NEW_PATH);
 
@@ -40,24 +41,34 @@ ok(`T1 posiciones unificadas idénticas a las de la web antes del cambio (${afte
 
 // T2: puntos, lunas y progreso por jugador idénticos. En el antes, la Lista + va en plusLevels; en el después, en levels.
 const bOld = OLD.board(dbBefore), bNew = NEW.board(dbAfter);
-const sigOld = bOld.map(p => ({ name: p.name, points: p.points, levelPts: p.levelPts, moons: p.moons,
-  done: [...p.levels, ...(p.plusLevels || [])].map(e => [e.id, e.points || 0, e.moons, e.percent, e.position]).sort((a, b) => a[0] - b[0]),
+const sigOld = bOld.map(p => ({ name: p.name, points: p.points, levelPts: p.levelPts,
+  done: [...p.levels, ...(p.plusLevels || [])].map(e => [e.id, e.points || 0, e.percent, e.position]).sort((a, b) => a[0] - b[0]),
   progress: p.progress.map(e => [e.id, e.percent, e.position]).sort((a, b) => a[0] - b[0]) }));
-const sigNew = bNew.map(p => ({ name: p.name, points: p.points, levelPts: p.levelPts, moons: p.moons,
-  done: p.levels.map(e => [e.id, e.points || 0, e.moons, e.percent, e.position]).sort((a, b) => a[0] - b[0]),
+const sigNew = bNew.map(p => ({ name: p.name, points: p.points, levelPts: p.levelPts,
+  done: p.levels.map(e => [e.id, e.points || 0, e.percent, e.position]).sort((a, b) => a[0] - b[0]),
   progress: p.progress.map(e => [e.id, e.percent, e.position]).sort((a, b) => a[0] - b[0]) }));
 assert.deepStrictEqual(sigNew, sigOld);
-ok(`T2 puntos, lunas, niveles completados y progreso por jugador idénticos (${bNew.length} jugadores)`);
+ok(`T2 puntos, niveles completados y progreso por jugador idénticos (${bNew.length} jugadores)`);
 
 // T3: totales frente al baseline de producción (no se pierden puntos ni lunas)
+// Curva de lunas (valores de public._level_moons en staging, por id de nivel)
+const CURVE = { 133: 65, 120: 50, 117: 36, 118: 24, 94: 13, 98: 5, 84: 1 };
+const expMoonsByPlayer = new Map();
+recs.filter(r => r.percent === 100).forEach(r => { const k = String(r.player).trim().toLowerCase(); expMoonsByPlayer.set(k, (expMoonsByPlayer.get(k) || 0) + (CURVE[r.level_id] || 0)); });
+const expTotMoons = [...expMoonsByPlayer.values()].reduce((a, b) => a + b, 0);
+assert.deepStrictEqual(Object.keys(CURVE).map(Number).sort((a, b) => a - b), after.filter(l => NEW.MOON_DIFFS.includes(l.difficulty)).map(l => l.id).sort((a, b) => a - b), 'los niveles con curva no son los E/M/H');
+// lunas de la función nueva coinciden con la curva por nivel
+const mm = NEW.moonMap(dbAfter.levels);
+Object.entries(CURVE).forEach(([id, v]) => assert.strictEqual(mm.get(Number(id)), v, `curva nivel ${id}`));
+bNew.forEach(p => assert.strictEqual(p.moons, expMoonsByPlayer.get(String(p.name).trim().toLowerCase()) || 0, `lunas de ${p.name}`));
 const totPts = Math.round(bNew.reduce((a, p) => a + p.points, 0) * 100) / 100, totMoons = bNew.reduce((a, p) => a + p.moons, 0);
 assert.strictEqual(totPts, Math.round(base.total_pts * 100) / 100, `puntos ${totPts} ≠ ${base.total_pts}`);
-assert.strictEqual(totMoons, base.total_moons, `lunas ${totMoons} ≠ ${base.total_moons}`);
+assert.strictEqual(totMoons, expTotMoons, `lunas ${totMoons} ≠ ${expTotMoons}`);
 assert.strictEqual(bNew.length, base.players, `jugadores ${bNew.length} ≠ ${base.players}`);
-ok(`T3 totales frente a producción: ${totPts} pts, ${totMoons} lunas, ${bNew.length} jugadores`);
+ok(`T3 puntos iguales a producción (${totPts}); lunas según la curva: ${totMoons} (antes 29), ${bNew.length} jugadores`);
 
 // T4: puntos solo en Extreme/Insane; Easy/Medium/Hard dan lunas y 0 puntos
-const pointsOk = dbAfter.levels.every(l => !['Easy Demon', 'Medium Demon', 'Hard Demon'].includes(l.difficulty) || l.score_pos == null);
+const pointsOk = dbAfter.levels.every(l => !NEW.MOON_DIFFS.includes(l.difficulty) || l.score_pos == null);
 assert.ok(pointsOk, 'un nivel Easy/Medium/Hard tiene score_pos');
 ok('T4 Easy/Medium/Hard sin score_pos: no suman puntos');
 
@@ -65,7 +76,7 @@ ok('T4 Easy/Medium/Hard sin score_pos: no suman puntos');
 const AR = dbBefore.levels.map((l, i) => ({ level_id: l.gd_id, name: l.name, position: i % 2 ? 100 + i : undefined, two_player: false })).filter(x => x.position !== undefined || true);
 // Referencia: la lógica antigua aplicada a toda la lista (sin protección). Con la lista única ya no existe el filtro plus.
 const planRef = OLD.aredlPlan(AR, after), planNew = NEW.aredlPlan(AR, after);
-const easyMedHard = new Set(after.filter(l => NEW.MOONS[l.difficulty]).map(l => l.id));
+const easyMedHard = new Set(after.filter(l => NEW.MOON_DIFFS.includes(l.difficulty)).map(l => l.id));
 // a) ningún Easy/Medium/Hard figura en el plan nuevo
 assert.ok(planNew.every(x => !easyMedHard.has(x.id)), 'el plan nuevo toca un Easy/Medium/Hard');
 // b) fuera de Easy/Medium/Hard el plan es idéntico a la lógica antigua

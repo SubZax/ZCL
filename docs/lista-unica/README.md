@@ -36,3 +36,9 @@ El frontend nuevo funciona antes y después de la migración: ignora `plus` y `c
 - Desplegar la Edge Function actualizada (sin `record-plus` en el registro).
 - Pulsar «Registrar comandos del bot» en el panel de admin.
 - Comprobar en la web un alta y un movimiento, y el aviso en Discord.
+
+## Curva de lunas (Easy, Medium y Hard Demon)
+
+Entre los niveles Easy, Medium y Hard Demon, ordenados por su posición en la lista, el primero vale **65 lunas** y el último **1**: `round(1 + 64 · ((n−k)/(n−1))^1.5)`. Extreme e Insane no dan lunas; los puntos no cambian. Se aplica en `app.js` (`moonMap`) y en la base de datos (`public._level_moons`, usada por `_player_standing` y los avisos de Discord). Migración: `docs/lista-unica/moon-curve.sql`.
+
+Valores actuales: Forsaken Neon 65 · Sakupen Egg 50 · Death Moon 36 · X 24 · Good Vibes 13 · Speed Racer 5 · The Lightning Road 1. Total de lunas de la comunidad: 362 (antes 29).

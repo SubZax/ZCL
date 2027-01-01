@@ -39,7 +39,7 @@ with sync_playwright() as p:
 
     # 3. Nivel Easy/Medium/Hard: muestra lunas; el de Extreme/Insane, puntos
     hard = id_of('Forsaken Neon'); go(f'#/level/{hard}')
-    check('nivel Hard Demon muestra 🌙 3', '🌙 3' in page.inner_text('body'))
+    check('nivel Hard Demon muestra 🌙 65 (curva)', '🌙 65' in page.inner_text('body'))
     ext = next(l['id'] for l in M.STATE.levels if l['difficulty'] == 'Extreme Demon')
     go(f'#/level/{ext}')
     check('nivel Extreme Demon muestra puntos', 'puntos' in page.inner_text('body'))
