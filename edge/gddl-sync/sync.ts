@@ -1,7 +1,7 @@
 // sync.ts — orquestación de la vista previa GDDL. Sin dependencias de Deno: todo entra por "deps" (testeable).
 // Solo GET hacia GDDL. Un fallo de red o un 429 agotado aborta TODA la vista previa (nunca datos a medias).
 import {
-  ELIGIBLE, buildSyncPlan, parseCatalog, parseLevelTags, scoreRanks, levelPoints,
+  ELIGIBLE, buildSyncPlan, parseCatalog, parseLevelTags, scoreRanks, levelPoints, playerImpact,
   type ZclLevel, type Fetched, type CatalogTag, type Plan, type TagsResult,
 } from './lib.ts';
 
@@ -17,6 +17,7 @@ export interface ZclRow extends ZclLevel {
 export interface SyncDeps {
   gddlGet(path: string): Promise<GddlResponse>;   // GET únicamente
   loadLevels(): Promise<ZclRow[]>;
+  loadCompletions(): Promise<{ player_lc: string; name: string; level_id: number }[]>;   // solo lectura
   saveRun(payload: unknown, summary: unknown): Promise<number>;
   now(): number;
 }
@@ -76,11 +77,19 @@ export async function runPreview(deps: SyncDeps, opts: SyncOptions) {
 
   const plan: Plan = buildSyncPlan(rows, fetched, catalog.tags);
   const detail = describe(rows, plan, catalog.tags);
+  const completions = await deps.loadCompletions();
+  const newPos = new Map(rows.map(r => [r.id, r.pos] as const));
+  for (const m of plan.moves) newPos.set(m.id, m.to);
+  const impact = playerImpact(completions,
+    rows.map(r => ({ id: r.id, pos: r.pos, difficulty: r.difficulty })),
+    rows.map(r => ({ id: r.id, pos: newPos.get(r.id)!, difficulty: r.difficulty })));
   const payload = { expected_pos: plan.expected_pos, order_ids: plan.order_ids, catalog: [...catalog.tags.values()], updates: plan.updates.map(({ reps, ...u }) => u) };
   const summary = {
     checked: fetched.size, updated: plan.updates.length, moves: plan.moves.length,
     points_changed: detail.levels.filter(x => x.points.delta !== 0).length,
     levels: detail.levels, other_score_effects: detail.others, flagged: detail.flagged, pending: plan.pending,
+    impact: { affected_players: impact.affected, points_diff_total: impact.totals.points_diff, moons_diff_total: impact.totals.moons_diff, players: impact.players.slice(0, 200) },
+    decisions: ['Las lunas de Easy/Medium/Hard dependen de su posición: el reordenamiento cambia sus lunas. Requiere decisión de Subzax.'],
   };
   const run_id = await deps.saveRun(payload, summary);
   return { run_id, summary };

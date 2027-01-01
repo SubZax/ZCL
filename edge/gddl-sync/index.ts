@@ -36,6 +36,19 @@ export async function handle(req: Request, env: Env, fetchFn: typeof fetch = fet
             pos: x.pos, aredlPos: x.aredl_pos ?? null, score_pos: x.score_pos ?? null, gddl_rating: x.gddl_rating ?? null,
             gddl_tier: x.gddl_tier ?? null, gddl_name: x.gddl_name ?? null, gddl_showcase: x.gddl_showcase ?? null }));
         },
+        loadCompletions: async () => {
+          // Récords al 100 % (solo lectura), paginados de 1000 en 1000.
+          const out: { player_lc: string; name: string; level_id: number }[] = [];
+          for (let from = 0; ; from += 1000) {
+            const r = await fetchFn(`${env.SB_URL}/rest/v1/records?select=player_lc,player,level_id&percent=eq.100&order=id.asc`,
+              { headers: { ...sbHeaders, Range: `${from}-${from + 999}`, 'Range-Unit': 'items' } });
+            if (!r.ok) throw new SyncError('db_unavailable');
+            const page: any[] = await r.json();
+            for (const x of page) out.push({ player_lc: x.player_lc ?? String(x.player).toLowerCase(), name: x.player, level_id: x.level_id });
+            if (page.length < 1000) break;
+          }
+          return out;
+        },
         saveRun: async (payload, summary) => {
           const r = await fetchFn(`${env.SB_URL}/rest/v1/gddl_sync_runs`, { method: 'POST',
             headers: { ...sbHeaders, 'Content-Type': 'application/json', Prefer: 'return=representation' },
@@ -67,8 +80,9 @@ export async function handle(req: Request, env: Env, fetchFn: typeof fetch = fet
 }
 
 // Arranque en Supabase (solo existe Deno; en Node las pruebas importan handle()).
+// import.meta.main es verdadero cuando Supabase ejecuta este archivo; al importarlo en pruebas no se arranca nada.
 const D = (globalThis as any).Deno;
-if (D) {
+if (D && (import.meta as any).main) {
   D.serve((req: Request) => handle(req, {
     SB_URL: D.env.get('SUPABASE_URL'), SERVICE_KEY: D.env.get('SUPABASE_SERVICE_ROLE_KEY'),
     ANON_KEY: D.env.get('SUPABASE_ANON_KEY'), GDDL_KEY: D.env.get('GDDL_KEY') ?? '',

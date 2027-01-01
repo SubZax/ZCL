@@ -35,6 +35,7 @@ function depsWith(fetchFn: typeof fetch, rows = ROWS(), saved: unknown[] = []): 
   return {
     gddlGet: makeGddlGet(fetchFn, 'TEST-KEY', noSleep, 0),
     loadLevels: async () => rows,
+    loadCompletions: async () => [],
     saveRun: async (payload, summary) => { saved.push({ payload, summary }); return 42; },
     now: () => (t += 1),
   };
@@ -143,6 +144,7 @@ function sbMock(opts: { admin: boolean; applyOk?: boolean; applyMessage?: string
     calls.push(`${init?.method ?? 'GET'} ${u.replace('https://sb.test', '')}`);
     if (u.endsWith('/rest/v1/rpc/is_admin')) return ok(opts.admin);
     if (u.endsWith('/auth/v1/user')) return ok({ id: 'admin-1' });
+    if (u.includes('/rest/v1/records')) return ok([]);
     if (u.includes('/rest/v1/levels?')) return ok(ROWS().map(r => ({ id: r.id, gd_id: r.gd_id, name: r.name, difficulty: r.difficulty, pos: r.pos, aredl_pos: null, score_pos: r.score_pos, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null })));
     if (u.endsWith('/rest/v1/gddl_sync_runs')) return new Response(JSON.stringify([{ id: 7 }]), { status: 201 });
     if (u.endsWith('/rest/v1/rpc/gddl_apply_run')) return opts.applyOk === false ? new Response(JSON.stringify({ message: opts.applyMessage ?? 'rechazada' }), { status: 400 }) : ok({ applied_levels: 2, reordered: 2 });
@@ -188,4 +190,21 @@ test('sin clave GDDL configurada: 500 genérico, sin detalles', async () => {
   const { fetchFn } = sbMock({ admin: true });
   const res = await handle(req('POST', { action: 'preview' }), { ...ENV, GDDL_KEY: '' }, fetchFn);
   assert.equal(res.status, 500); assert.deepEqual(await res.json(), { error: 'config' });
+});
+
+test('sin efectos secundarios: la vista previa solo lee récords y no llama a anuncios de Discord', async () => {
+  const { fetchFn, calls } = sbMock({ admin: true });
+  const res = await handle(req('POST', { action: 'preview' }), ENV, fetchFn, () => 1);
+  assert.equal(res.status, 200);
+  assert.ok(!calls.some(c => c.includes('announce')), 'no debe llamar a announce_*');
+  assert.ok(calls.filter(c => c.includes('/rest/v1/records')).every(c => c.startsWith('GET ')), 'records solo lectura');
+  assert.ok(!calls.some(c => /\/rest\/v1\/(levels|records)\b/.test(c) && c.startsWith('PATCH')), 'sin PATCH a niveles ni récords');
+});
+test('impacto en la vista previa: contiene jugadores afectados y la advertencia sobre lunas', async () => {
+  const saved: any[] = [];
+  const { fetchFn } = gddlMock(HAPPY);
+  const deps = { ...depsWith(fetchFn, ROWS(), saved), loadCompletions: async () => [{ player_lc: 'ana', name: 'Ana', level_id: 2 }] };
+  const out = await runPreview(deps, { timeBudgetMs: 1e9 });
+  assert.equal(typeof out.summary.impact.affected_players, 'number');
+  assert.ok(out.summary.decisions.some((d: string) => d.includes('lunas')));
 });

@@ -84,6 +84,8 @@ declare
   v_applied integer := 0;
 begin
   if not public.is_admin() then raise exception 'Solo administradores.'; end if;
+  -- Mismo bloqueo que move_level_at: serializa con movimientos manuales y con otras aplicaciones.
+  lock table public.levels in share row exclusive mode;
 
   select * into r from public.gddl_sync_runs where id = p_run for update;
   if not found then raise exception 'Vista previa inexistente.'; end if;

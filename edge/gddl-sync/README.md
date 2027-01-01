@@ -7,7 +7,8 @@ Sincronización manual de datos de GDDL v4 para los niveles Easy, Medium, Hard e
 - `sync.ts`: orquestación de la vista previa con dependencias inyectables. Solo peticiones GET a GDDL.
 - `index.ts`: handler HTTP. Autorización por `is_admin` con el JWT del usuario. Arranque en Supabase al final.
 - `deno-shim.d.ts`: declaraciones para comprobar tipos fuera de Deno.
-- `test/`: pruebas de Node (`node --test test/lib.test.ts test/sync.test.ts`).
+- `test/`: pruebas. Node: `node --test test/*.test.ts`. Deno: `deno test --allow-all test/`.
+- `INTEGRATION.md` e `integration.sh`: pruebas de integración contra staging (se niegan a ejecutarse contra producción).
 
 ## Acciones
 - `{"action":"preview"}`: consulta GDDL y guarda una vista previa en `gddl_sync_runs`. No cambia niveles.
@@ -26,5 +27,5 @@ Sincronización manual de datos de GDDL v4 para los niveles Easy, Medium, Hard e
 ## Pendiente
 - `band_mismatch`: sin rangos verificados; no se calcula.
 - Descripciones y `ordering` del catálogo: pendientes de los valores reales.
-- Compilación y ejecución bajo Deno: no comprobadas (solo tsc con shim y Node).
+- Validado con Deno 2.9 (`deno check` y `deno test`). Pendiente: ejecución en el runtime de Supabase de staging (ver INTEGRATION.md).
 - Despliegue, secreto `GDDL_KEY` y migración en producción: requieren autorización de Subzax.

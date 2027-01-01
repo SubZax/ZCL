@@ -180,3 +180,47 @@ export function buildSyncPlan(levels: ZclLevel[], fetched: Map<string, Fetched>,
   const expected_pos: Record<string, number> = Object.fromEntries(order_ids.map(id => [String(id), levels.find(l => l.id === id)!.pos]));
   return { updates, flagged, moves, order_ids, expected_pos, pending: ['band_mismatch: sin rangos verificados; no se calcula'] };
 }
+
+// ---------- Lunas y impacto por jugador ----------
+// Lunas: curva sobre Easy/Medium/Hard por puesto unificado (mismo criterio que moonMap de app.js). Extreme e Insane: 0.
+export function moonValues(levels: { id: number; pos: number; difficulty: string | null }[]): Map<number, number> {
+  const e = levels.filter(l => ['Easy Demon', 'Medium Demon', 'Hard Demon'].includes(l.difficulty ?? ''))
+    .sort((a, b) => (a.pos - b.pos) || (a.id - b.id));
+  const n = e.length;
+  return new Map(e.map((l, i) => [l.id, n <= 1 ? 65 : Math.round(1 + 64 * Math.pow((n - 1 - i) / (n - 1), 1.5))]));
+}
+export interface PlayerImpactRow {
+  player_lc: string; name: string;
+  points: { current: number; estimated: number; diff: number };
+  moons: { current: number; estimated: number; diff: number };
+}
+// Impacto por jugador: solo récords al 100 %, igual que _player_standing. No modifica nada: calcula antes/después.
+export function playerImpact(
+  completions: { player_lc: string; name: string; level_id: number }[],
+  before: { id: number; pos: number; difficulty: string | null }[],
+  after: { id: number; pos: number; difficulty: string | null }[],
+): { players: PlayerImpactRow[]; affected: number; totals: { points_diff: number; moons_diff: number } } {
+  const sb = scoreRanks(before), sa = scoreRanks(after);
+  const mb = moonValues(before), ma = moonValues(after);
+  const acc = new Map<string, PlayerImpactRow>();
+  for (const c of completions) {
+    if (!acc.has(c.player_lc)) acc.set(c.player_lc, { player_lc: c.player_lc, name: c.name,
+      points: { current: 0, estimated: 0, diff: 0 }, moons: { current: 0, estimated: 0, diff: 0 } });
+    const row = acc.get(c.player_lc)!;
+    row.points.current += levelPoints(sb.get(c.level_id) ?? null);
+    row.points.estimated += levelPoints(sa.get(c.level_id) ?? null);
+    row.moons.current += mb.get(c.level_id) ?? 0;
+    row.moons.estimated += ma.get(c.level_id) ?? 0;
+  }
+  const players: PlayerImpactRow[] = [];
+  for (const row of acc.values()) {
+    const pc = Math.round(row.points.current * 100) / 100, pe = Math.round(row.points.estimated * 100) / 100;
+    const r: PlayerImpactRow = { player_lc: row.player_lc, name: row.name,
+      points: { current: pc, estimated: pe, diff: Math.round((pe - pc) * 100) / 100 },
+      moons: { current: row.moons.current, estimated: row.moons.estimated, diff: row.moons.estimated - row.moons.current } };
+    if (r.points.diff !== 0 || r.moons.diff !== 0) players.push(r);
+  }
+  players.sort((a, b) => Math.abs(b.points.diff) - Math.abs(a.points.diff) || a.name.localeCompare(b.name));
+  const totals = { points_diff: Math.round(players.reduce((s, p) => s + p.points.diff, 0) * 100) / 100, moons_diff: players.reduce((s, p) => s + p.moons.diff, 0) };
+  return { players, affected: players.length, totals };
+}

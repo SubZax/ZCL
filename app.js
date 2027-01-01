@@ -1700,11 +1700,16 @@ function renderGddlPreview(run) {
     </ul>
     <details><summary>Tags encontrados (${l.tags.length})</summary><ul>${l.tags.map(t => `<li>${esc(t.name)} · ${t.react_count} reacciones${t.rep_rank ? ` · representativo ${t.rep_rank}` : ''}</li>`).join('')}</ul></details>
   </article>`).join('') || '<p class="empty">Ningún nivel se actualizaría.</p>';
+  const im = s.impact;
+  const impact = `<h3>Impacto en jugadores</h3>
+    <p class="gddl-sum">Jugadores afectados: ${im.affected_players} · Diferencia total de puntos: ${gddlDelta(im.points_diff_total)} · Diferencia total de lunas: ${gddlDelta(im.moons_diff_total)}</p>
+    ${im.players.length ? `<div class="tw"><table class="gddl-imp"><thead><tr><th>Jugador</th><th>Puntos actuales</th><th>Puntos estimados</th><th>Diferencia</th><th>Lunas actuales</th><th>Lunas estimadas</th><th>Diferencia</th></tr></thead><tbody>${im.players.map(p => `<tr><td>${esc(p.name)}</td><td>${p.points.current}</td><td>${p.points.estimated}</td><td>${gddlDelta(p.points.diff)}</td><td>${p.moons.current}</td><td>${p.moons.estimated}</td><td>${gddlDelta(p.moons.diff)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="sub">Ningún jugador cambia de puntos ni de lunas.</p>'}
+    <p class="sub">Decisión pendiente: ${esc(s.decisions.join(' '))}</p>`;
   const others = s.other_score_effects.length ? `<h3>Otros niveles con cambio de score_pos</h3><ul>${s.other_score_effects.map(o => `<li>${esc(o.name)}: score_pos ${o.score_pos.old} → ${o.score_pos.new} (puntos ${gddlDelta(o.points.delta)})</li>`).join('')}</ul>` : '';
   const flagged = s.flagged.length ? `<h3>Niveles omitidos o marcados</h3><ul>${s.flagged.map(f => `<li>${esc(f.name || 'nivel ' + f.id)} (gd_id ${esc(f.gd_id)}): ${esc(GDDL_REASON[f.reason] || f.reason)}</li>`).join('')}</ul>` : '';
   return `<p class="gddl-sum">Revisados: ${s.checked} · Se actualizan: ${s.updated} · Cambian de posición: ${s.moves} · Cambian de puntos: ${s.points_changed} · Omitidos: ${s.flagged.length}</p>
     <p class="sub">Pendiente: ${esc(s.pending.join('; '))}</p>
-    ${rows}${others}${flagged}
+    ${rows}${impact}${others}${flagged}
     <label class="gddl-ok"><input type="checkbox" id="gddl-ok"> Revisé la vista previa y confirmo que quiero aplicar estos cambios</label>
     <button type="button" class="sm" id="gddl-apply" data-gddl="apply" disabled>Aplicar cambios</button>`;
 }

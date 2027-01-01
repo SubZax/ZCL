@@ -18,6 +18,8 @@ SUMMARY = {'checked': 2, 'updated': 1, 'moves': 1, 'points_changed': 1, 'pending
     'tags': [{'name': 'Timings', 'react_count': 683, 'rep_rank': 1}, {'name': 'Slow-Paced', 'react_count': 624, 'rep_rank': 2}],
     'representatives': ['Timings', 'Slow-Paced'], 'position': {'from': 10, 'to': 9}, 'score_pos': {'old': None, 'new': None},
     'points': {'old': 0, 'new': 0, 'delta': 0}}],
+  'impact': {'affected_players': 1, 'points_diff_total': 12.5, 'moons_diff_total': -64, 'players': [{'name': 'Ana', 'points': {'current': 40, 'estimated': 52.5, 'diff': 12.5}, 'moons': {'current': 65, 'estimated': 1, 'diff': -64}}]},
+  'decisions': ['Las lunas de Easy/Medium/Hard dependen de su posición: requiere decisión de Subzax.'],
   'other_score_effects': [], 'flagged': [{'id': 2, 'gd_id': '5155022', 'reason': 'not_found', 'name': 'Acropolis'}]}
 
 def gddl_route(route, request):
@@ -56,6 +58,7 @@ with sync_playwright() as p:
     check('vista previa muestra nivel, rating, tier y posición', 'Death Moon' in txt and '3.8175' in txt and '#10 → #9' in txt and 'Timings' in txt)
     check('vista previa muestra omitidos con motivo', 'Acropolis' in txt and 'No está en GDDL' in txt)
     check('vista previa muestra pendiente band_mismatch', 'band_mismatch' in txt)
+    check('impacto: jugador, puntos actuales/estimados, lunas y decisión', 'Ana' in txt and '52.5' in txt and '-64' in txt and 'Jugadores afectados: 1' in txt and 'Decisión pendiente' in txt)
     check('aplicar deshabilitado sin confirmación', page.is_disabled('#gddl-apply'))
     page.click('#gddl-apply', force=True); page.wait_for_timeout(300)
     check('sin confirmación no se llama a apply', not any(c.get('action') == 'apply' for c in CALLS))
