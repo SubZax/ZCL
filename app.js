@@ -1490,9 +1490,10 @@ const views = {
       support: `<div class="card it dmcard"><span>✉ <b>Mensajes a los admins</b> · ${dmu.team ? `<span class="cnt">${dmu.team}</span> sin leer` : 'nada sin leer'}</span><a class="btn sm" href="#/messages">Abrir bandeja</a></div>${head('Reportes pendientes', rpend.length)}${rpend.map(repItem).join('') || empty('No hay reportes pendientes.')}${head('Mensajes de usuarios', minbox.length)}${minbox.map(msgItem).join('') || empty('No hay mensajes pendientes.')}`,
       bans: `${head('Baneos')}${fBan}${head('Baneos activos', bans.length)}<ul class="bans">${bans.map(b => `<li class="ban"><span><b>${esc(b.profiles?.username)}</b> · ${b.ends_at ? 'hasta ' + fmt(b.ends_at) : 'permanente'} · ${esc(b.reason)}</span><button class="sm alt" data-unban="${b.id}" aria-label="Quitar baneo a ${esc(b.profiles?.username)}">Quitar baneo</button></li>`).join('')}</ul>${bans.length ? '' : empty('No hay baneos activos.')}`,
       list: `<div class="two"><section>${head('Añadir un nivel a la lista')}${fLevel}</section><section>${head('Añadir jugador a un nivel')}${fPlayer('pl', main, 'Añadir jugador a un nivel de la lista')}</section></div><div class="card arsync"><div><b>${AREDL_ICON} Caras de dificultad con la AREDL</b><p class="hint">Los niveles de la Lista que están en la AREDL llevan la cara de <b>Extreme Demon</b> (y su puesto en la AREDL); los demás, la de <b>Insane Demon</b>. Los Easy, Medium y Hard Demon no se tocan. Se revisa sola cada vez que abres el panel; este botón lo hace al momento. No cambia el orden de tu Lista.</p></div><button type="button" class="sm alt" id="arsync">Actualizar con la AREDL</button></div>${manageAll()}`,
+      gddl: gddlPanel(),
       community: `${head('Añadir un nivel de la comunidad')}${fComm}`
     };
-    const tabs = [['review', 'Revisión', pend.length + lpend.length + spend.length], ['support', 'Soporte', rpend.length + minbox.length + (dmu.team || 0)], ['bans', 'Baneos'], ['list', 'Lista'], ['community', 'Comunidad'], ['history', 'Historial']];
+    const tabs = [['review', 'Revisión', pend.length + lpend.length + spend.length], ['support', 'Soporte', rpend.length + minbox.length + (dmu.team || 0)], ['bans', 'Baneos'], ['list', 'Lista'], ['gddl', 'GDDL'], ['community', 'Comunidad'], ['history', 'Historial']];
     if (me.owner) { tabs.push(['admins', 'Admins']); P.admins = `${head('Administradores')}<form class="card af" id="ad" aria-label="Dar o quitar rango de admin">${fl('Nombre de perfil', '<input name="us" required>')}<button>Dar rango admin</button><button type="button" class="alt" id="adx">Quitar rango admin</button></form>
       ${head('Bot de Discord')}<div class="card botcard"><p class="hint" style="margin:0 0 10px">Con el bot, los jugadores envían récords y niveles desde Discord con <b>/enviar</b>. Llegan a <b>Revisión</b> con la etiqueta <span class="tag discord">Discord</span>.</p>
         <label for="boturl">1. URL para Discord <small>(Developer Portal → General Information → Interactions Endpoint URL)</small></label>
@@ -1587,6 +1588,7 @@ const views = {
     };
     adm.onclick = async e => {
       const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.gddl) return gddlAct(b.dataset.gddl);
       const box = b.closest('[data-s],[data-l],[data-g],[data-r],[data-m]');
       if (b.dataset.at) return showTab(b.dataset.at);
       if (b.dataset.dfilt !== undefined) { MDIFF = b.dataset.dfilt; app.querySelectorAll('[data-dfilt]').forEach(c => c.setAttribute('aria-pressed', String(c.dataset.dfilt === MDIFF))); return applyMF('m-list'); }
@@ -1654,6 +1656,75 @@ const views = {
     };
   }
 };
+
+// ===== GDDL: actualización manual con vista previa y confirmación (solo administradores) =====
+// Nada se sincroniza al abrir el panel. Preview = solo lectura en GDDL + fila de vista previa en la base.
+// Apply = requiere la casilla de confirmación; la base vuelve a comprobar que la lista no cambió.
+const GDDL_FN = `${SB}/functions/v1/gddl-sync`;
+let GDDL_RUN = null;                                   // { id, summary } de la última vista previa
+const GDDL_ERR = { config: 'Falta configurar la clave de GDDL en el servidor. Avisa a Subzax.', catalog_unavailable: 'No se pudo leer el catálogo de tags de GDDL. Inténtalo más tarde.',
+  catalog_incoherent: 'El catálogo de tags de GDDL llegó incompleto. No se ha previsualizado nada.', fetch_error: 'GDDL no respondió con datos completos (red o límite de peticiones). No se ha previsualizado nada; vuelve a intentarlo.',
+  time_budget: 'La consulta tardó demasiado. Vuelve a intentarlo.', forbidden: 'Solo administradores.', db_unavailable: 'No se pudo guardar la vista previa.', internal: 'Error inesperado.' };
+const GDDL_REASON = { not_found: 'No está en GDDL (404)', unrated: 'Sin rating válido: conserva su puesto', showcase_invalid: 'Showcase inválido: no se guarda enlace',
+  tags_incomplete: 'Tags incompletos: no se actualiza', tag_not_in_catalog: 'Tag fuera del catálogo', gd_id_invalid: 'gd_id no numérico', incomplete: 'Respuesta incompleta',
+  fetch_error: 'Error de consulta', no_fetch: 'No consultado' };
+const gddlPanel = () => `<div class="card gddl"><h2 class="ah">GDDL</h2>
+  <p class="sub">Consulta GDDL y prepara una vista previa de los niveles Easy, Medium, Hard e Insane. No cambia nada hasta que confirmes.</p>
+  <button type="button" class="sm" data-gddl="preview">Actualizar datos de GDDL</button>
+  <div id="gddl-out" aria-live="polite"></div></div>`;
+async function gddlCall(action, extra = {}) {
+  const t = await token();
+  if (!t) throw new Error('Inicia sesión como administrador.');
+  let r;
+  try { r = await fetch(GDDL_FN, { method: 'POST', headers: { apikey: KEY, Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ...extra }) }); }
+  catch { throw new Error('No se pudo conectar con el servidor.'); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(GDDL_ERR[d.error] || GDDL_ERR.internal);
+  return d;
+}
+const gddlFmt = v => v === null || v === undefined ? '—' : v;
+const gddlDelta = d => d === 0 ? '0' : (d > 0 ? '+' : '') + d;
+function renderGddlPreview(run) {
+  const s = run.summary;
+  const rows = s.levels.map(l => `<article class="card gddl-lv">
+    <h3>${esc(l.name)} <small>gd_id ${esc(l.gd_id)} · ${esc(l.difficulty || '')}</small></h3>
+    <ul class="gddl-kv">
+      <li><b>Rating:</b> ${gddlFmt(l.rating.old)} → ${gddlFmt(l.rating.new)}</li>
+      <li><b>Tier:</b> ${gddlFmt(l.tier.old)} → ${gddlFmt(l.tier.new)}</li>
+      <li><b>Nombre GDDL:</b> ${esc(gddlFmt(l.gddl_name.new))}</li>
+      <li><b>Showcase:</b> ${l.showcase.valid ? `<a href="https://www.youtube.com/watch?v=${esc(l.showcase.new)}" target="_blank" rel="noopener nofollow">vídeo</a>` : 'no válido'}</li>
+      <li><b>Dos tags representativos:</b> ${l.representatives.length ? esc(l.representatives.join(', ')) : 'ninguno'}</li>
+      <li><b>Posición:</b> ${l.position ? `#${l.position.from} → #${l.position.to}` : 'sin cambio'}</li>
+      <li><b>score_pos:</b> ${gddlFmt(l.score_pos.old)} → ${gddlFmt(l.score_pos.new)}</li>
+      <li><b>Puntos:</b> ${l.points.old} → ${l.points.new} (${gddlDelta(l.points.delta)})</li>
+    </ul>
+    <details><summary>Tags encontrados (${l.tags.length})</summary><ul>${l.tags.map(t => `<li>${esc(t.name)} · ${t.react_count} reacciones${t.rep_rank ? ` · representativo ${t.rep_rank}` : ''}</li>`).join('')}</ul></details>
+  </article>`).join('') || '<p class="empty">Ningún nivel se actualizaría.</p>';
+  const others = s.other_score_effects.length ? `<h3>Otros niveles con cambio de score_pos</h3><ul>${s.other_score_effects.map(o => `<li>${esc(o.name)}: score_pos ${o.score_pos.old} → ${o.score_pos.new} (puntos ${gddlDelta(o.points.delta)})</li>`).join('')}</ul>` : '';
+  const flagged = s.flagged.length ? `<h3>Niveles omitidos o marcados</h3><ul>${s.flagged.map(f => `<li>${esc(f.name || 'nivel ' + f.id)} (gd_id ${esc(f.gd_id)}): ${esc(GDDL_REASON[f.reason] || f.reason)}</li>`).join('')}</ul>` : '';
+  return `<p class="gddl-sum">Revisados: ${s.checked} · Se actualizan: ${s.updated} · Cambian de posición: ${s.moves} · Cambian de puntos: ${s.points_changed} · Omitidos: ${s.flagged.length}</p>
+    <p class="sub">Pendiente: ${esc(s.pending.join('; '))}</p>
+    ${rows}${others}${flagged}
+    <label class="gddl-ok"><input type="checkbox" id="gddl-ok"> Revisé la vista previa y confirmo que quiero aplicar estos cambios</label>
+    <button type="button" class="sm" id="gddl-apply" data-gddl="apply" disabled>Aplicar cambios</button>`;
+}
+async function gddlAct(kind) {
+  const out = document.getElementById('gddl-out');
+  if (!out) return;
+  if (kind === 'preview') {
+    out.innerHTML = '<p class="sub">Consultando GDDL…</p>';
+    try { const r = await gddlCall('preview'); GDDL_RUN = { id: r.run_id, summary: r.summary }; out.innerHTML = renderGddlPreview(GDDL_RUN); }
+    catch (er) { GDDL_RUN = null; out.innerHTML = `<p class="msg">${esc(er.message)}</p>`; }
+    return;
+  }
+  if (kind === 'apply') {
+    if (!GDDL_RUN || !document.getElementById('gddl-ok')?.checked) return;
+    const btn = document.getElementById('gddl-apply'); btn.disabled = true;
+    try { const r = await gddlCall('apply', { run_id: GDDL_RUN.id, confirm: true }); GDDL_RUN = null; AFLASH = `GDDL aplicado: ${r.applied_levels} niveles, ${r.reordered} reordenados.`; await views.admin(); }
+    catch (er) { out.insertAdjacentHTML('beforeend', `<p class="msg">${esc(er.message)}</p>`); btn.disabled = false; }
+  }
+}
+document.addEventListener('change', e => { if (e.target?.id === 'gddl-ok') { const b = document.getElementById('gddl-apply'); if (b) b.disabled = !e.target.checked; } });
 
 async function route() {
   const [, r, rawId] = (location.hash || '#/').slice(1).split('/'), id = decodeURIComponent(rawId || '');
