@@ -37,6 +37,7 @@ psql -d $DB -v ON_ERROR_STOP=1 -q -f "$GDDL/migration_gddl_v4.sql" >/dev/null
 ref "$TMP/ref-curve.txt"
 psql -d $DB -v ON_ERROR_STOP=1 -1 -q -f "$HERE/migration_moon_value.sql"
 psql -d $DB -v ON_ERROR_STOP=1 -1 -q -f "$HERE/migration_moon_corrections.sql"
+psql -d $DB -v ON_ERROR_STOP=1 -1 -q -f "$HERE/migration_security_hardening.sql"
 ref "$TMP/ref-frozen.txt"
 if diff -q "$TMP/ref-curve.txt" "$TMP/ref-frozen.txt" >/dev/null; then
   echo "moon_value preserva puntos, lunas por jugador, total y récords: OK"
@@ -54,6 +55,16 @@ run_test() { # $1 = archivo SQL, $2 = patrón de líneas a mostrar, $3 = nombre
 run_test "$HERE/test_moon_value_staging.sql" "NOTICE:  T|FALLA" moon_value
 run_test "$HERE/test_moon_corrections_staging.sql" "NOTICE:  C|FALLA" correcciones
 run_test "$HERE/test_moon_readers_staging.sql" "NOTICE:  T-R|FALLA" lectores_lunas
+run_test "$HERE/test_security_staging.sql" "NOTICE:  S|FALLA" seguridad
+run_script() { # $1 = script bash, $2 = nombre; los scripts terminan con código distinto de 0 ante cualquier fallo
+  local out="$TMP/$2.out"
+  if ! bash "$1" > "$out" 2>&1; then
+    echo "FALLO en $2:"; grep -E "FAIL|FALLA|ERROR|Solo" "$out" | head -20; return 1
+  fi
+  grep -E "PASS|FAIL|RESUMEN" "$out" || true
+}
+run_script "$HERE/test_moon_concurrency.sh" concurrencia_lunas
+run_script "$GDDL/test_gddl_expiry_concurrency.sh" concurrencia_gddl
 run_test "$LISTA/tests-single-list.sql" "NOTICE:  (PASS|FIN)|FAIL" lista_unica || true
 run_test "$GDDL/test_gddl_staging.sql" "OK|FALLA|RESUMEN" gddl_staging
 run_test "$GDDL/test_gddl_permissions.sql" "OK|FALLA|RESUMEN" gddl_permisos
