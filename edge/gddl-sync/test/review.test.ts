@@ -36,3 +36,28 @@ test('Extreme Demon fuera de la sincronización: el plan no lo consulta ni lo re
   assert.ok(/ELIGIBLE\.includes\(l\.difficulty/.test(SRC));
   assert.ok(!/ELIGIBLE = \[[^\]]*Extreme/.test(SRC));
 });
+
+const MOON_SQL = readFileSync(new URL('../../../docs/lunas/migration_moon_value.sql', import.meta.url), 'utf8');
+const LUNAS_SRC = APP.slice(APP.indexOf('const LUNAS_EMH'), APP.indexOf('async function route()'));
+test('app.js: la web calcula lunas con moon_value (valor fijo), no con la curva por posición', () => {
+  const line = APP.split('\n').find(l => l.startsWith('const moonMap')) || '';
+  assert.ok(/moon_value/.test(line), 'moonMap debe leer moon_value');
+  assert.ok(!/curve|curva|\bpos\b|position/i.test(line), 'moonMap no debe depender de la posición');
+});
+test('app.js: el panel de lunas no anuncia en Discord y usa solo las RPC de corrección autorizada', () => {
+  assert.ok(LUNAS_SRC.length > 500, 'bloque de lunas localizado');
+  assert.ok(!/announce/i.test(LUNAS_SRC), 'sin announce_*');
+  assert.ok(!/admin_set_moon_value/.test(APP), 'la corrección libre ya no existe en la web');
+  for (const rpc of ['admin_request_moon_correction', 'admin_decide_moon_correction', 'admin_cancel_moon_correction'])
+    assert.ok(LUNAS_SRC.includes(rpc), `usa ${rpc}`);
+  assert.ok(!/AUTO_AR|aredl_pos\s*=|rest\('levels[^']*',\s*\{\s*method:\s*'PATCH'/.test(LUNAS_SRC), 'no toca AUTO_AR ni AREDL');
+});
+test('Migración: la corrección libre admin_set_moon_value se elimina y moon_value tiene guardia', () => {
+  assert.ok(/drop function if exists public\.admin_set_moon_value/.test(MOON_SQL), 'elimina admin_set_moon_value');
+  assert.ok(!/create or replace function public\.admin_set_moon_value/.test(MOON_SQL), 'no la vuelve a crear');
+  assert.ok(/_moon_write_guard/.test(MOON_SQL), 'tiene guardia de escritura');
+});
+test('Reglamento público: incluye el texto oficial de lunas fijas', () => {
+  const oficial = 'Cada nivel de las categorías Easy Demon, Medium Demon y Hard Demon tiene un valor fijo de lunas asignado al ingresar a la lista. Este valor no cambia cuando el nivel cambia de posición.';
+  assert.ok(APP.includes(oficial), 'texto exacto en app.js');
+});
