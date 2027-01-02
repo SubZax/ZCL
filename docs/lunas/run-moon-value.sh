@@ -29,6 +29,7 @@ psql -d postgres -qc "drop database if exists $DB"
 psql -d postgres -qc "create database $DB template zcl_stg"
 python3 "$LISTA/gen_staging_triggers.py" "$TRIG" > "$TMP/triggers.sql"
 psql -d $DB -v ON_ERROR_STOP=1 -q -f "$TMP/triggers.sql"
+psql -d $DB -v ON_ERROR_STOP=1 -q -f "$HERE/staging_align_admins.sql"   # SOLO staging: columna is_owner de producción
 python3 "$LISTA/load_snapshot.py" "$SNAP" > "$TMP/load.sql"
 psql -d $DB -v ON_ERROR_STOP=1 -q -f "$TMP/load.sql"
 psql -d $DB -Atc "$(cat "$LISTA/baseline.sql")" > "$TMP/stg-load.json"
@@ -41,6 +42,7 @@ ref "$TMP/ref-curve.txt"
 psql -d $DB -v ON_ERROR_STOP=1 -1 -q -f "$HERE/migration_moon_value.sql"
 psql -d $DB -v ON_ERROR_STOP=1 -1 -q -f "$HERE/migration_moon_corrections.sql"
 psql -d $DB -v ON_ERROR_STOP=1 -1 -q -f "$HERE/migration_security_hardening.sql"
+psql -d $DB -v ON_ERROR_STOP=1 -1 -q -f "$HERE/migration_admins_lectura.sql"
 ref "$TMP/ref-frozen.txt"
 if diff -q "$TMP/ref-curve.txt" "$TMP/ref-frozen.txt" >/dev/null; then
   echo "moon_value preserva puntos, lunas por jugador, total y récords: OK"
@@ -68,7 +70,7 @@ run_script() { # $1 = script bash, $2 = nombre; los scripts terminan con código
 }
 run_script "$HERE/test_moon_concurrency.sh" concurrencia_lunas
 run_script "$GDDL/test_gddl_expiry_concurrency.sh" concurrencia_gddl
-run_test "$LISTA/tests-single-list.sql" "NOTICE:  (PASS|FIN)|FAIL" lista_unica || true
+run_test "$LISTA/tests-single-list.sql" "NOTICE:  (PASS|FIN)|FAIL" lista_unica
 run_test "$GDDL/test_gddl_staging.sql" "OK|FALLA|RESUMEN" gddl_staging
 run_test "$GDDL/test_gddl_permissions.sql" "OK|FALLA|RESUMEN" gddl_permisos
 echo "== hecho"

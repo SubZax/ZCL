@@ -8,6 +8,10 @@ do $$ begin
   raise notice 'PASS T1: ningún nivel marcado como Lista +';
 end $$;
 
+-- Administrador de prueba propietario, dentro de la transacción (se deshace con ROLLBACK): no depende de semillas.
+insert into public.admins (user_id, is_owner) values ('11111111-2222-3333-4444-555555555555', true)
+  on conflict (user_id) do update set is_owner = true;
+
 -- T2: el alta de un nivel de Lista + se rechaza (como administrador)
 set local role authenticated;
 select set_config('request.jwt.claims', json_build_object('sub', '11111111-2222-3333-4444-555555555555', 'role', 'authenticated')::text, true);

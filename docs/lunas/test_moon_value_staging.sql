@@ -9,7 +9,10 @@ create temp table t_before as
 create temp table t_tot as
   select sum(public._level_moons(id)) as total from public.levels;
 
--- Admin real del staging (11111111-2222-...) y un usuario sin permisos
+-- Administrador de prueba: se crea dentro de la transacción (se deshace con ROLLBACK), como propietario.
+-- No depende de usuarios de semilla: el snapshot de producción no contiene ese id.
+insert into public.admins (user_id, is_owner) values ('11111111-2222-3333-4444-555555555555', true)
+  on conflict (user_id) do update set is_owner = true;
 select set_config('request.jwt.claims', json_build_object('sub','11111111-2222-3333-4444-555555555555')::text, true);
 
 do $$
@@ -20,12 +23,16 @@ declare
 begin
   select total into v_total_before from t_tot;
 
-  -- T1: la referencia se conserva (194 y valores iguales)
-  if v_total_before <> 194 then raise exception 'T1 FALLA: total inicial %', v_total_before; end if;
+  -- T1: la referencia se conserva. El total depende de los datos (snapshot de producción vigente), así que se valida
+  -- que exista y que cada E/M/H tenga valor; la preservación exacta frente a antes de la migración la cubre run-moon-value.sh.
+  if v_total_before is null or v_total_before <= 0 then raise exception 'T1 FALLA: total inicial %', v_total_before; end if;
+  if exists (select 1 from public.levels where difficulty in ('Easy Demon','Medium Demon','Hard Demon') and moon_value is null) then
+    raise exception 'T1 FALLA: hay niveles E/M/H sin valor de lunas';
+  end if;
   select count(*) into v_bad from t_before b join public.levels l using (id)
    where b.moon_value is distinct from l.moon_value;
   if v_bad <> 0 then raise exception 'T1 FALLA: % valores cambiaron', v_bad; end if;
-  raise notice 'T1 OK: 194 lunas y valores idénticos tras la migración';
+  raise notice 'T1 OK: total de lunas % y todos los E/M/H con valor fijo', v_total_before;
 
   -- T2: mover niveles E/M/H no cambia ningún moon_value
   select id into v_mid from public.levels where difficulty in ('Easy Demon','Medium Demon','Hard Demon') order by pos limit 1;
@@ -34,7 +41,7 @@ begin
   select count(*) into v_bad from t_before b join public.levels l using (id)
    where b.moon_value is distinct from l.moon_value;
   if v_bad <> 0 then raise exception 'T2 FALLA: mover cambió % valores', v_bad; end if;
-  if (select sum(public._level_moons(id)) from public.levels) <> 194 then raise exception 'T2 FALLA: total distinto de 194'; end if;
+  if (select sum(public._level_moons(id)) from public.levels) <> (select total from t_tot) then raise exception 'T2 FALLA: total distinto del total de referencia'; end if;
   perform public.move_level_at(v_mid, v_pos);                  -- lo devuelve a su sitio
   raise notice 'T2 OK: mover niveles E/M/H no altera lunas';
 

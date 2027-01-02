@@ -1,33 +1,28 @@
--- Correcciones individuales de lunas: permisos por capacidad, solicitud, aprobación y auditoría consultable.
+-- Correcciones individuales de lunas: autorizadas por propietario (admins.is_owner), con motivo obligatorio y auditoría.
 -- Orden: después de migration_moon_value.sql. Aplicar solo en staging: psql -1 -v ON_ERROR_STOP=1.
 --
--- Modelo:
---  * Capacidades explícitas por administrador (admin_capabilities): 'moon_request' y 'moon_approve'.
---    No se conceden por API: se insertan con SQL por el propietario de la base de datos.
---  * Una corrección la solicita quien tiene 'moon_request' (motivo obligatorio) y la aprueba o rechaza
---    OTRO administrador con 'moon_approve'. La aprobación aplica el cambio en la misma transacción.
+-- Modelo (alineado con el esquema real de producción: admins(user_id uuid, is_owner boolean)):
+--  * Solicitar y aprobar exige ser propietario (admins.is_owner = true). Un administrador sin is_owner no puede
+--    solicitar, aprobar, rechazar ni cancelar correcciones.
+--  * Quien solicita no puede aprobar su propia corrección: la aprueba o rechaza OTRO propietario.
 --  * Solo una corrección pendiente por nivel (índice único parcial).
---  * Si el valor cambió desde la solicitud, la aprobación falla: no se aplica nada.
+--  * Si el valor cambió desde la solicitud, la aprobación falla y no se aplica nada.
+--  * La aprobación aplica el cambio en la misma transacción y deja auditoría con motivo, solicitante y aprobador.
 --  * Nada de recálculos globales: cada corrección toca un único nivel.
+--
+-- Migración 2 del diseño anterior (capacidades moon_request / moon_approve) retirada: nunca se aplicó en producción.
 
--- 1. Capacidades por administrador
-create table if not exists public.admin_capabilities (
-  user_id uuid not null,
-  capability text not null check (capability in ('moon_request', 'moon_approve')),
-  granted_at timestamptz not null default now(),
-  primary key (user_id, capability)
-);
-alter table public.admin_capabilities enable row level security;
-revoke all on public.admin_capabilities from public, anon, authenticated;
-grant select on public.admin_capabilities to authenticated;
-drop policy if exists admin_capabilities_admin_read on public.admin_capabilities;
-create policy admin_capabilities_admin_read on public.admin_capabilities
-  for select to authenticated using (public.is_admin());
+-- 0. Retirar el modelo de capacidades previo (solo existía en staging)
+drop function if exists public.admin_request_moon_correction(bigint, integer, text);
+drop function if exists public.admin_decide_moon_correction(bigint, boolean, text);
+drop function if exists public.admin_cancel_moon_correction(bigint);
+drop function if exists public.has_capability(text);
+drop table if exists public.admin_capabilities;
 
-create or replace function public.has_capability(p_cap text)
+-- 1. Autorización: propietario según admins.is_owner
+create or replace function public.is_owner()
 returns boolean language sql stable security definer set search_path = '' as $$
-  select exists (select 1 from public.admin_capabilities c
-                 where c.user_id = auth.uid() and c.capability = p_cap);
+  select exists (select 1 from public.admins a where a.user_id = auth.uid() and a.is_owner);
 $$;
 
 -- 2. Correcciones: solicitud, decisión y cancelación
@@ -79,17 +74,14 @@ begin
   return new;
 end $$;
 
--- 4. Funciones públicas (todas comprueban is_admin y la capacidad)
+-- 4. Funciones públicas: todas exigen is_owner()
 create or replace function public.admin_request_moon_correction(p_level bigint, p_value integer, p_reason text)
 returns bigint
 language plpgsql security definer set search_path = '' as $$
 declare
   v_old integer; v_diff text; v_id bigint; v_reason text := btrim(coalesce(p_reason, ''));
 begin
-  if not public.is_admin() then raise exception 'Solo administradores.'; end if;
-  if not public.has_capability('moon_request') then
-    raise exception 'No tienes permiso para solicitar correcciones de lunas.';
-  end if;
+  if not public.is_owner() then raise exception 'Solo propietarios pueden solicitar correcciones de lunas.'; end if;
   if p_value is null or p_value < 1 or p_value > 65 then
     raise exception 'El valor de lunas debe estar entre 1 y 65.';
   end if;
@@ -118,16 +110,13 @@ language plpgsql security definer set search_path = '' as $$
 declare
   c record; v_cur integer; v_note text := nullif(btrim(coalesce(p_note, '')), '');
 begin
-  if not public.is_admin() then raise exception 'Solo administradores.'; end if;
-  if not public.has_capability('moon_approve') then
-    raise exception 'No tienes permiso para aprobar correcciones de lunas.';
-  end if;
+  if not public.is_owner() then raise exception 'Solo propietarios pueden aprobar o rechazar correcciones de lunas.'; end if;
 
   select * into c from public.moon_corrections where id = p_id for update;
   if not found then raise exception 'Corrección no encontrada.'; end if;
   if c.status <> 'pending' then raise exception 'La corrección ya no está pendiente.'; end if;
   if c.requested_by = auth.uid() then
-    raise exception 'Otro administrador debe aprobar o rechazar la corrección.';
+    raise exception 'Otro propietario debe aprobar o rechazar la corrección.';
   end if;
 
   if not p_approve then
@@ -162,7 +151,7 @@ returns void
 language plpgsql security definer set search_path = '' as $$
 declare c record;
 begin
-  if not public.is_admin() then raise exception 'Solo administradores.'; end if;
+  if not public.is_owner() then raise exception 'Solo propietarios pueden cancelar correcciones de lunas.'; end if;
   select * into c from public.moon_corrections where id = p_id for update;
   if not found then raise exception 'Corrección no encontrada.'; end if;
   if c.requested_by <> auth.uid() then raise exception 'Solo quien la solicitó puede cancelarla.'; end if;
@@ -170,12 +159,12 @@ begin
   update public.moon_corrections set status = 'cancelled', decided_at = now() where id = c.id;
 end $$;
 
--- 5. Privilegios: ejecución solo para usuarios autenticados; las comprobaciones están dentro de cada función
-revoke all on function public.has_capability(text) from public, anon;
+-- 5. Privilegios: ejecución solo para usuarios autenticados; la comprobación de propietario está dentro de cada función
+revoke all on function public.is_owner() from public, anon;
+grant execute on function public.is_owner() to authenticated;
 revoke all on function public.admin_request_moon_correction(bigint, integer, text) from public, anon;
 revoke all on function public.admin_decide_moon_correction(bigint, boolean, text) from public, anon;
 revoke all on function public.admin_cancel_moon_correction(bigint) from public, anon;
-grant execute on function public.has_capability(text) to authenticated;
 grant execute on function public.admin_request_moon_correction(bigint, integer, text) to authenticated;
 grant execute on function public.admin_decide_moon_correction(bigint, boolean, text) to authenticated;
 grant execute on function public.admin_cancel_moon_correction(bigint) to authenticated;

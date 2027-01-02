@@ -9,18 +9,17 @@ set -euo pipefail
 export PGHOST=${PGHOST:-/tmp/pgfase0} PGPORT=${PGPORT:-55432} PGUSER=${PGUSER:-postgres}
 DB=zcl_conc; SRC=zcl_lu
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
-A=11111111-2222-3333-4444-555555555555   # solicita y aprueba (en la semilla)
-B=11111111-1111-1111-1111-111111111111   # aprueba
+A=11111111-2222-3333-4444-555555555555   # propietario que solicita
+B=11111111-1111-1111-1111-111111111111   # propietario que aprueba
 ok() { echo "PASS $*"; }
 fail() { echo "FAIL $*"; exit 1; }
 
 psql -d postgres -qc "drop database if exists $DB"
 psql -d postgres -qc "create database $DB template $SRC"
 psql -d $DB -v ON_ERROR_STOP=1 -q <<SQL
-insert into public.admins (user_id) select v from (values ('$B'::uuid)) x(v)
-  where not exists (select 1 from public.admins a where a.user_id = x.v);
-insert into public.admin_capabilities (user_id, capability) values ('$A','moon_request'), ('$A','moon_approve'), ('$B','moon_approve')
-  on conflict do nothing;
+-- Autorización por admins.is_owner (columna real de producción): A y B son propietarios
+insert into public.admins (user_id, is_owner) values ('$A'::uuid, true), ('$B'::uuid, true)
+  on conflict (user_id) do update set is_owner = true;
 SQL
 L=$(psql -d $DB -Atc "select id from public.levels where difficulty='Easy Demon' order by pos limit 1")
 OLD=$(psql -d $DB -Atc "select moon_value from public.levels where id=$L")

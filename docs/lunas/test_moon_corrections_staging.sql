@@ -2,19 +2,17 @@
 -- Ejecutar SOLO en staging (zcl_lu). Nunca en producción.
 -- Uso: psql -h /tmp/pgfase0 -p 55432 -d zcl_lu -X -v ON_ERROR_STOP=1 -f test_moon_corrections_staging.sql
 -- Usuarios de prueba (solo existen dentro de la transacción):
---   A = solicita (moon_request)   B = aprueba (moon_approve)   C = admin sin capacidades   D = no administrador
+--   A = propietario que solicita   B = propietario que aprueba   C = administrador sin is_owner   D = no administrador
 \set ON_ERROR_STOP 1
 begin;
 
 -- Semillas (como propietario de la base de datos)
-insert into public.admins (user_id)
-  select v from (values ('11111111-1111-1111-1111-111111111111'::uuid), ('33333333-3333-3333-3333-333333333333'::uuid)) x(v)
-  where not exists (select 1 from public.admins a where a.user_id = x.v);
-insert into public.admin_capabilities (user_id, capability) values
-  ('11111111-2222-3333-4444-555555555555', 'moon_request'),
-  ('11111111-2222-3333-4444-555555555555', 'moon_approve'),  -- A tiene ambas: la regla que se prueba es la autoaprobación
-  ('11111111-1111-1111-1111-111111111111', 'moon_approve')
-on conflict do nothing;
+-- Autorización por columna real de producción: admins.is_owner
+insert into public.admins (user_id, is_owner) values
+  ('11111111-2222-3333-4444-555555555555', true),   -- A: propietario (solicita)
+  ('11111111-1111-1111-1111-111111111111', true),   -- B: propietario (aprueba)
+  ('33333333-3333-3333-3333-333333333333', false)   -- C: administrador sin is_owner
+on conflict (user_id) do update set is_owner = excluded.is_owner;
 
 create temp table t_pre as select id, moon_value from public.levels;
 create temp table t_pre_pts as select round(sum((public._player_standing(p)).points), 2) as pts
@@ -57,16 +55,16 @@ begin
   new1 := case when old1 >= 30 then old1 - 7 else old1 + 7 end;
   new2 := case when old2 >= 30 then old2 - 5 else old2 + 5 end;
 
-  -- Permisos: sin sesión de administrador o sin capacidad
+  -- Permisos: sin sesión de administrador o sin propiedad
   execute 'set local role authenticated';
 
   perform pg_temp.as_user(D);
-  perform pg_temp.expect_err(format('select public.admin_request_moon_correction(%s, %s, ''motivo de prueba válido'')', L1, new1), '%Solo administradores%');
+  perform pg_temp.expect_err(format('select public.admin_request_moon_correction(%s, %s, ''motivo de prueba válido'')', L1, new1), '%Solo propietarios%');
   raise notice 'C1 OK: no administrador no puede solicitar';
 
   perform pg_temp.as_user(C);
-  perform pg_temp.expect_err(format('select public.admin_request_moon_correction(%s, %s, ''motivo de prueba válido'')', L1, new1), '%No tienes permiso para solicitar%');
-  raise notice 'C2 OK: administrador sin capacidad moon_request no puede solicitar';
+  perform pg_temp.expect_err(format('select public.admin_request_moon_correction(%s, %s, ''motivo de prueba válido'')', L1, new1), '%Solo propietarios%');
+  raise notice 'C2 OK: administrador sin is_owner no puede solicitar';
 
   perform pg_temp.as_user(A);
   perform pg_temp.expect_err(format('select public.admin_request_moon_correction(%s, 0, ''motivo de prueba válido'')', L1), '%entre 1 y 65%');
@@ -85,11 +83,11 @@ begin
   perform pg_temp.expect_err(format('select public.admin_request_moon_correction(%s, %s, ''otra solicitud sobre el mismo nivel'')', L1, new1 + 1), '%hay una corrección pendiente%');
   raise notice 'C5 OK: una sola corrección pendiente por nivel';
 
-  -- Separación de funciones: el solicitante no aprueba; quien no tiene moon_approve no aprueba
-  perform pg_temp.expect_err(format('select public.admin_decide_moon_correction(%s, true, null)', rid1), '%Otro administrador%');
+  -- Separación de funciones: el solicitante no aprueba; un administrador sin is_owner no aprueba
+  perform pg_temp.expect_err(format('select public.admin_decide_moon_correction(%s, true, null)', rid1), '%Otro propietario%');
   perform pg_temp.as_user(C);
-  perform pg_temp.expect_err(format('select public.admin_decide_moon_correction(%s, true, null)', rid1), '%No tienes permiso para aprobar%');
-  raise notice 'C6 OK: el solicitante no se autoaprueba y sin moon_approve no se aprueba';
+  perform pg_temp.expect_err(format('select public.admin_decide_moon_correction(%s, true, null)', rid1), '%Solo propietarios%');
+  raise notice 'C6 OK: el solicitante no se autoaprueba y un administrador sin is_owner no aprueba';
 
   -- Aprobación por B: aplica el cambio y audita
   perform pg_temp.as_user(B);
