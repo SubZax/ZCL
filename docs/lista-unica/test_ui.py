@@ -93,6 +93,51 @@ with sync_playwright() as p:
     page.click('[data-at="review"]'); page.wait_for_timeout(400)
     check('revisión: sin filtro Lista +', page.locator('[data-rf=plus]').count() == 0)
 
+    # 9. Reglamento público: texto exacto de las lunas fijas y aclaración de correcciones
+    go('#/rules'); page.wait_for_selector('.rules-lunas', timeout=10000)
+    RULE = 'Cada nivel de las categorías Easy Demon, Medium Demon y Hard Demon tiene un valor fijo de lunas asignado al ingresar a la lista. Este valor no cambia cuando el nivel cambia de posición.'
+    check('reglamento: texto exacto del valor fijo de lunas', RULE in page.inner_text('.rules-lunas'))
+    check('reglamento: aclara las correcciones administrativas', 'corrección' in page.inner_text('.rules-lunas').lower())
+
+    # 10. Panel admin > Lunas: selector solo con E/M/H, validación, solicitud, aprobación de otro admin, permisos
+    emh = [l for l in M.STATE.levels if l['difficulty'] in M.EMH]
+    go('#/admin'); page.wait_for_selector('[data-at="lunas"]', timeout=15000)
+    page.click('[data-at="lunas"]'); page.wait_for_selector('#lunas-level', timeout=10000)
+    opts = page.locator('#lunas-level option').count()
+    check('lunas: selector solo con niveles Easy/Medium/Hard', opts == len(emh), f'({opts} de {len(emh)})')
+    n_before = len(M.STATE.corr)
+    page.fill('#lunas-val', '10'); page.fill('#lunas-why', 'corto')
+    page.click('[data-lunas="request"]'); page.wait_for_timeout(500)
+    check('lunas: motivo corto no crea solicitud', len(M.STATE.corr) == n_before)
+    lv0 = emh[0]; new_val = (int(lv0['moon_value'] or 1) % 65) + 1
+    page.select_option('#lunas-level', str(lv0['id']))
+    page.fill('#lunas-val', str(new_val)); page.fill('#lunas-why', 'Error de carga verificado en el registro')
+    page.click('[data-lunas="request"]'); page.wait_for_timeout(600)
+    mine = [c for c in M.STATE.corr if c['level_id'] == lv0['id'] and c['status'] == 'pending']
+    check('lunas: solicitud válida queda pendiente sin cambiar el valor', len(mine) == 1 and lv0['moon_value'] != new_val and lv0['moon_value'] == M.STATE.levels[[l['id'] for l in M.STATE.levels].index(lv0['id'])]['moon_value'])
+    check('lunas: la propia solicitud solo permite cancelar', page.locator('[data-lunas="cancel"]').count() == 1 and page.locator('[data-lunas="approve"]').count() == 0)
+
+    # Aprobación por otro administrador: solicitud creada por otro usuario, aprobada por el actual
+    lv1 = emh[1]; other = '22222222-1111-1111-1111-111111111111'
+    M.STATE.corr.append({'id': 900, 'level_id': lv1['id'], 'old_value': lv1['moon_value'], 'new_value': (int(lv1['moon_value'] or 1) % 65) + 1,
+                         'reason': 'Corrección pedida por otro administrador', 'requested_by': other, 'requested_at': '2027-01-01T00:00:00+00:00',
+                         'status': 'pending', 'decided_by': None, 'decided_at': None, 'decision_note': None})
+    n_aud = len(M.STATE.audit)
+    go('#/admin'); page.click('[data-at="lunas"]'); page.wait_for_selector('[data-lunas="approve"][data-id="900"]', timeout=10000)
+    page.click('[data-lunas="approve"][data-id="900"]'); page.wait_for_timeout(700)
+    aud = M.STATE.audit[n_aud:] if len(M.STATE.audit) > n_aud else []
+    check('lunas: aprobación de otro admin aplica el valor y registra auditoría', len(aud) == 1 and aud[0]['correction_id'] == 900 and aud[0]['requested_by'] == other and aud[0]['actor'] == M.ADMIN_ID, json.dumps(aud)[:200])
+    check('lunas: el nivel aprobado tiene el nuevo valor', next(l for l in M.STATE.levels if l['id'] == lv1['id'])['moon_value'] == aud[0]['new_value'] if aud else False)
+
+    # Historial consultable por nivel
+    check('lunas: historial con filtro por nivel', page.locator('#lunas-hf').count() == 1 and page.locator('#lunas-hf option').count() >= 1)
+
+    # Sin permiso de solicitud: el botón queda deshabilitado
+    saved_caps = list(M.STATE.caps); M.STATE.caps = ['moon_approve']
+    go('#/admin'); page.click('[data-at="lunas"]'); page.wait_for_selector('#lunas-level', timeout=10000)
+    check('lunas: sin capacidad moon_request el botón de solicitud está deshabilitado', page.locator('[data-lunas="request"]').is_disabled())
+    M.STATE.caps = saved_caps
+
     check('sin errores de página', errors == [], '; '.join(errors)[:300])
     browser.close()
 

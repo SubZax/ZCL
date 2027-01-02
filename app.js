@@ -1219,6 +1219,10 @@ const views = {
     ];
     app.innerHTML = `<h1>Reglas</h1><p class="sub">Léelas antes de enviar un récord o un nivel. Los admins revisan cada envío con estas reglas.</p>
       <div class="rules-top card"><span>📋 <b>${R.length} reglas</b> para que tus envíos sean aceptados a la primera.</span><a class="btn sm" href="#/submit">Ir a Envíos</a></div>
+      <section class="card rules-lunas" aria-labelledby="rl-lunas"><h2 id="rl-lunas">🌙 Lunas de Easy, Medium y Hard Demon</h2>
+        <p>Cada nivel de las categorías Easy Demon, Medium Demon y Hard Demon tiene un valor fijo de lunas asignado al ingresar a la lista. Este valor no cambia cuando el nivel cambia de posición.</p>
+        <p class="hint">Aclaración sobre las correcciones: si un valor se asignó por error, un administrador puede solicitar una corrección individual. La corrección exige un motivo y la aprueba otro administrador distinto; queda registrada con el valor anterior, el nuevo, quién la pidió y quién la aprobó, la fecha y el motivo. No hay recálculos globales, y una corrección solo cambia el nivel indicado.</p>
+        <p class="hint">Extreme Demon e Insane Demon no dan lunas. Sus puntos dependen de su posición dentro de Extreme e Insane (top 150) y no cambian con esta regla.</p></section>
       <ol class="rulelist">${R.map((r, i) => `<li class="rule card lv-${r.lv}" aria-labelledby="rt${i}">
         <div class="rule-ic ic-${r.ic}">${svg(r.ic)}<span class="rule-n" aria-hidden="true">${i + 1}</span></div>
         <div class="rule-body"><p class="rule-k">Regla ${i + 1}</p><h2 id="rt${i}">${r.t}</h2><p>${r.d}</p>
@@ -1491,9 +1495,10 @@ const views = {
       bans: `${head('Baneos')}${fBan}${head('Baneos activos', bans.length)}<ul class="bans">${bans.map(b => `<li class="ban"><span><b>${esc(b.profiles?.username)}</b> · ${b.ends_at ? 'hasta ' + fmt(b.ends_at) : 'permanente'} · ${esc(b.reason)}</span><button class="sm alt" data-unban="${b.id}" aria-label="Quitar baneo a ${esc(b.profiles?.username)}">Quitar baneo</button></li>`).join('')}</ul>${bans.length ? '' : empty('No hay baneos activos.')}`,
       list: `<div class="two"><section>${head('Añadir un nivel a la lista')}${fLevel}</section><section>${head('Añadir jugador a un nivel')}${fPlayer('pl', main, 'Añadir jugador a un nivel de la lista')}</section></div><div class="card arsync"><div><b>${AREDL_ICON} Caras de dificultad con la AREDL</b><p class="hint">Los niveles de la Lista que están en la AREDL llevan la cara de <b>Extreme Demon</b> (y su puesto en la AREDL); los demás, la de <b>Insane Demon</b>. Los Easy, Medium y Hard Demon no se tocan. Se revisa sola cada vez que abres el panel; este botón lo hace al momento. No cambia el orden de tu Lista.</p></div><button type="button" class="sm alt" id="arsync">Actualizar con la AREDL</button></div>${manageAll()}`,
       gddl: gddlPanel(),
+      lunas: lunasPanel(),
       community: `${head('Añadir un nivel de la comunidad')}${fComm}`
     };
-    const tabs = [['review', 'Revisión', pend.length + lpend.length + spend.length], ['support', 'Soporte', rpend.length + minbox.length + (dmu.team || 0)], ['bans', 'Baneos'], ['list', 'Lista'], ['gddl', 'GDDL'], ['community', 'Comunidad'], ['history', 'Historial']];
+    const tabs = [['review', 'Revisión', pend.length + lpend.length + spend.length], ['support', 'Soporte', rpend.length + minbox.length + (dmu.team || 0)], ['bans', 'Baneos'], ['list', 'Lista'], ['gddl', 'GDDL'], ['lunas', 'Lunas'], ['community', 'Comunidad'], ['history', 'Historial']];
     if (me.owner) { tabs.push(['admins', 'Admins']); P.admins = `${head('Administradores')}<form class="card af" id="ad" aria-label="Dar o quitar rango de admin">${fl('Nombre de perfil', '<input name="us" required>')}<button>Dar rango admin</button><button type="button" class="alt" id="adx">Quitar rango admin</button></form>
       ${head('Bot de Discord')}<div class="card botcard"><p class="hint" style="margin:0 0 10px">Con el bot, los jugadores envían récords y niveles desde Discord con <b>/enviar</b>. Llegan a <b>Revisión</b> con la etiqueta <span class="tag discord">Discord</span>.</p>
         <label for="boturl">1. URL para Discord <small>(Developer Portal → General Information → Interactions Endpoint URL)</small></label>
@@ -1581,6 +1586,7 @@ const views = {
       AT = k;
       app.querySelectorAll('[data-at]').forEach(b => { const on = b.dataset.at === k; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; if (on && focus) b.focus(); });
       app.querySelectorAll('[role=tabpanel]').forEach(p => { p.hidden = p.id !== 'p-' + k; });
+      if (k === 'lunas') lunasLoad();
     };
     const setAdmin = async make => {
       const f = $('#ad');
@@ -1589,6 +1595,7 @@ const views = {
     adm.onclick = async e => {
       const b = e.target.closest('button'); if (!b) return;
       if (b.dataset.gddl) return gddlAct(b.dataset.gddl);
+      if (b.dataset.lunas) return lunasAct(b.dataset.lunas, b);
       const box = b.closest('[data-s],[data-l],[data-g],[data-r],[data-m]');
       if (b.dataset.at) return showTab(b.dataset.at);
       if (b.dataset.dfilt !== undefined) { MDIFF = b.dataset.dfilt; app.querySelectorAll('[data-dfilt]').forEach(c => c.setAttribute('aria-pressed', String(c.dataset.dfilt === MDIFF))); return applyMF('m-list'); }
@@ -1730,6 +1737,92 @@ async function gddlAct(kind) {
   }
 }
 document.addEventListener('change', e => { if (e.target?.id === 'gddl-ok') { const b = document.getElementById('gddl-apply'); if (b) b.disabled = !e.target.checked; } });
+// ---------- Lunas: consulta, solicitud, aprobación e historial (panel admin) ----------
+// Toda comprobación real está en la base de datos (RPC con is_admin y capacidades). Aquí solo se ocultan acciones no permitidas.
+const LUNAS_EMH = ['Easy Demon', 'Medium Demon', 'Hard Demon'];
+const lunasPanel = () => `<div class="card lunas" id="lunas-root"><h2 class="ah">Lunas de niveles</h2>
+  <p class="hint">Cada nivel Easy, Medium y Hard Demon tiene un valor fijo de lunas. Solo se corrige de forma individual: la corrección exige un motivo y la aprueba otro administrador con permiso. No hay recálculos globales.</p>
+  <div class="msg" id="lunas-msg" role="status" aria-live="polite"></div>
+  <div id="lunas-out" aria-live="polite"><p class="hint">Cargando…</p></div></div>`;
+let LUNAS = null; // { caps, levels, pend, hist, aud, users }
+const lunasCap = c => !!LUNAS && LUNAS.caps.includes(c);
+const lunasUser = id => (LUNAS?.users?.[id]) || (id ? String(id).slice(0, 8) : '—');
+const lunasWhen = t => t ? new Date(t).toLocaleString('es', { dateStyle: 'short', timeStyle: 'short' }) : '—';
+const lunasMsg = (t, ok) => { const m = document.getElementById('lunas-msg'); if (m) { m.textContent = t; m.className = 'msg' + (ok ? ' ok' : ''); } };
+const lunasLevelName = id => LUNAS?.levels.find(l => String(l.id) === String(id))?.name || `#${id}`;
+async function lunasLoad() {
+  const out = document.getElementById('lunas-out'); if (!out || !me) return;
+  try {
+    const [caps, levels, pend, hist, aud] = await Promise.all([
+      rest(`admin_capabilities?select=capability&user_id=eq.${me.id}`),
+      rest(`levels?select=id,name,difficulty,pos,moon_value&difficulty=in.(${LUNAS_EMH.map(x => `"${x}"`).join(',')})&order=pos.asc`),
+      rest('moon_corrections?select=*&status=eq.pending&order=requested_at.asc'),
+      rest('moon_corrections?select=*&order=requested_at.desc&limit=200'),
+      rest('moon_value_audit?select=*&order=created_at.desc&limit=200')]);
+    const ids = [...new Set([...pend, ...hist, ...aud].flatMap(x => [x.requested_by, x.decided_by, x.actor]).filter(Boolean))];
+    const users = {};
+    if (ids.length) (await rest(`profiles?select=id,username&id=in.(${ids.join(',')})`)).forEach(p => { users[p.id] = p.username; });
+    // Defensa en cliente: el selector solo admite Easy, Medium y Hard Demon.
+    const emh = levels.filter(l => LUNAS_EMH.includes(l.difficulty));
+    LUNAS = { caps: caps.map(c => c.capability), levels: emh, pend, hist, aud, users };
+    lunasRender();
+  } catch (er) { out.innerHTML = `<p class="msg">${esc(er.message)}</p>`; }
+}
+function lunasRender() {
+  const out = document.getElementById('lunas-out'); if (!out || !LUNAS) return;
+  const sel = document.getElementById('lunas-level')?.value || (LUNAS.levels[0] ? String(LUNAS.levels[0].id) : '');
+  const opts = LUNAS.levels.map(l => `<option value="${l.id}"${String(l.id) === sel ? ' selected' : ''}>#${l.pos} ${esc(l.name)} · ${esc(l.difficulty)} · 🌙 ${l.moon_value ?? '—'}</option>`).join('');
+  const lv = LUNAS.levels.find(l => String(l.id) === sel);
+  const canReq = lunasCap('moon_request'), canApp = lunasCap('moon_approve');
+  const pendLevel = id => LUNAS.pend.some(p => String(p.level_id) === String(id));
+  const capNote = `<p class="hint">Tus permisos: ${canReq ? 'solicitar correcciones' : 'sin permiso para solicitar'} · ${canApp ? 'aprobar o rechazar' : 'sin permiso para aprobar'}.</p>`;
+  const form = `<div class="lunas-form">
+    <label for="lunas-level">Nivel</label><select id="lunas-level">${opts}</select>
+    <p class="lunas-cur">Valor actual: <b>🌙 ${lv?.moon_value ?? '—'}</b>${pendLevel(sel) ? ' · <span class="tag prog">corrección pendiente</span>' : ''}</p>
+    <label for="lunas-val">Nuevo valor (1–65)</label><input id="lunas-val" type="number" min="1" max="65" step="1">
+    <label for="lunas-why">Motivo (obligatorio, mínimo 10 caracteres)</label><textarea id="lunas-why" rows="2" maxlength="500"></textarea>
+    <button type="button" class="sm" data-lunas="request"${canReq && !pendLevel(sel) ? '' : ' disabled'}>Solicitar corrección</button>
+    <p class="hint">La solicitud no cambia nada. Otro administrador con permiso debe aprobarla.</p></div>`;
+  const pendRows = LUNAS.pend.map(p => {
+    const mine = String(p.requested_by) === String(me.id);
+    return `<li class="lunas-row"><span><b>${esc(lunasLevelName(p.level_id))}</b>: 🌙 ${p.old_value} → <b>${p.new_value}</b> · pedida por ${esc(lunasUser(p.requested_by))} · ${lunasWhen(p.requested_at)}<small>${esc(p.reason)}</small></span>
+      ${canApp && !mine ? `<label class="sr" for="ln-${p.id}">Nota</label><input id="ln-${p.id}" placeholder="Nota (opcional)"><button type="button" class="sm" data-lunas="approve" data-id="${p.id}">Aprobar</button><button type="button" class="sm alt" data-lunas="reject" data-id="${p.id}">Rechazar</button>` : ''}
+      ${mine ? `<button type="button" class="sm alt" data-lunas="cancel" data-id="${p.id}">Cancelar mi solicitud</button>` : ''}</li>`;
+  }).join('');
+  const pending = `<h3>Pendientes de aprobación</h3>${LUNAS.pend.length ? `<ul class="lunas-list">${pendRows}</ul>` : '<p class="hint">No hay correcciones pendientes.</p>'}`;
+  const hf = document.getElementById('lunas-hf')?.value || '';
+  const histRows = LUNAS.hist.filter(h => !hf || String(h.level_id) === hf).map(h =>
+    `<tr><td>${lunasWhen(h.requested_at)}</td><td>${esc(lunasLevelName(h.level_id))}</td><td>${h.old_value} → ${h.new_value}</td><td>${esc(h.status)}</td><td>${esc(lunasUser(h.requested_by))}</td><td>${h.decided_by ? esc(lunasUser(h.decided_by)) : '—'}</td><td>${esc(h.reason)}${h.decision_note ? `<small> · Nota: ${esc(h.decision_note)}</small>` : ''}</td></tr>`).join('');
+  const audRows = LUNAS.aud.filter(a => !hf || String(a.level_id) === hf).map(a =>
+    `<tr><td>${lunasWhen(a.created_at)}</td><td>${esc(lunasLevelName(a.level_id))}</td><td>${a.old_value ?? '—'} → ${a.new_value ?? '—'}</td><td>${esc(lunasUser(a.actor))}</td><td>${a.requested_by ? esc(lunasUser(a.requested_by)) : '—'}</td><td>${esc(a.reason)}</td></tr>`).join('');
+  const levelOpts = `<option value="">Todos los niveles</option>` + LUNAS.levels.map(l => `<option value="${l.id}"${String(l.id) === hf ? ' selected' : ''}>${esc(l.name)}</option>`).join('');
+  out.innerHTML = `${capNote}${form}${pending}
+    <h3>Historial</h3><label for="lunas-hf">Filtrar por nivel</label><select id="lunas-hf">${levelOpts}</select>
+    <h4>Correcciones</h4><div class="tw"><table class="lunas-tbl"><thead><tr><th>Fecha</th><th>Nivel</th><th>Antes → después</th><th>Estado</th><th>Solicitó</th><th>Decidió</th><th>Motivo / nota</th></tr></thead><tbody>${histRows || '<tr><td colspan="7">Sin registros.</td></tr>'}</tbody></table></div>
+    <h4>Auditoría de cambios de valor</h4><div class="tw"><table class="lunas-tbl"><thead><tr><th>Fecha</th><th>Nivel</th><th>Antes → después</th><th>Cambió</th><th>Solicitó</th><th>Motivo</th></tr></thead><tbody>${audRows || '<tr><td colspan="6">Sin registros.</td></tr>'}</tbody></table></div>`;
+  const rq = out.querySelector('[data-lunas="request"]'); if (rq) rq.closest('.lunas-form')?.querySelector('#lunas-val')?.setAttribute('placeholder', lv?.moon_value ?? '');
+}
+async function lunasAct(kind, b) {
+  if (kind === 'request') {
+    const id = +document.getElementById('lunas-level').value, val = +document.getElementById('lunas-val').value, why = document.getElementById('lunas-why').value.trim();
+    if (!(val >= 1 && val <= 65)) return lunasMsg('El valor debe estar entre 1 y 65.');
+    if (why.length < 10) return lunasMsg('El motivo debe tener al menos 10 caracteres.');
+    try { await rest('rpc/admin_request_moon_correction', { method: 'POST', body: { p_level: id, p_value: val, p_reason: why } }); lunasMsg('Corrección solicitada. Queda pendiente de aprobación.', true); }
+    catch (er) { return lunasMsg(er.message); }
+  } else if (kind === 'approve' || kind === 'reject') {
+    const id = +b.dataset.id, note = document.getElementById(`ln-${id}`)?.value.trim() || null;
+    try { await rest('rpc/admin_decide_moon_correction', { method: 'POST', body: { p_id: id, p_approve: kind === 'approve', p_note: note } }); lunasMsg(kind === 'approve' ? 'Corrección aprobada y aplicada.' : 'Corrección rechazada.', true); }
+    catch (er) { return lunasMsg(er.message); }
+  } else if (kind === 'cancel') {
+    try { await rest('rpc/admin_cancel_moon_correction', { method: 'POST', body: { p_id: +b.dataset.id } }); lunasMsg('Solicitud cancelada.', true); }
+    catch (er) { return lunasMsg(er.message); }
+  }
+  await lunasLoad();
+  lunasMsg(document.getElementById('lunas-msg').textContent, true);
+}
+document.addEventListener('change', e => {
+  if (e.target?.id === 'lunas-level' || e.target?.id === 'lunas-hf') { if (LUNAS) lunasRender(); }
+});
 
 async function route() {
   const [, r, rawId] = (location.hash || '#/').slice(1).split('/'), id = decodeURIComponent(rawId || '');

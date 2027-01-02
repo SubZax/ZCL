@@ -28,6 +28,10 @@ def _assign_moon_values(levels, only_id=None):
 
 class State:
     def __init__(self):
+        self.caps = ['moon_request', 'moon_approve']   # capacidades del administrador de prueba
+        self.corr = []       # moon_corrections
+        self.audit = []      # moon_value_audit
+        self.next_corr = 1
         self.levels = [dict(l, plus=False) for l in copy.deepcopy(SNAP['levels'])]
         _assign_moon_values(self.levels)  # como la migración: valor fijo de la curva vigente
         self.records = copy.deepcopy(SNAP['records'])
@@ -42,6 +46,45 @@ class State:
         return sorted(copy.deepcopy(self.levels), key=lambda l: (l['pos'], l['id']))
 
 STATE = State()
+
+def _moon_rpc(name, body, ok):
+    """Réplica simplificada de las RPC de lunas para la prueba de interfaz. La lógica real se prueba en SQL."""
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat()
+    if name == 'admin_request_moon_correction':
+        if not STATE.caps or 'moon_request' not in STATE.caps:
+            return ok({'message': 'No tienes permiso para solicitar correcciones de lunas.'}, 400)
+        lv = next((l for l in STATE.levels if l['id'] == body['p_level']), None)
+        if lv is None or lv['difficulty'] not in EMH: return ok({'message': 'Solo los niveles Easy, Medium y Hard Demon tienen lunas.'}, 400)
+        if not (1 <= body['p_value'] <= 65): return ok({'message': 'El valor de lunas debe estar entre 1 y 65.'}, 400)
+        if len(body['p_reason'].strip()) < 10: return ok({'message': 'Indica un motivo de al menos 10 caracteres.'}, 400)
+        if any(c['level_id'] == lv['id'] and c['status'] == 'pending' for c in STATE.corr):
+            return ok({'message': 'Ya hay una corrección pendiente para este nivel.'}, 400)
+        cid = STATE.next_corr; STATE.next_corr += 1
+        STATE.corr.append({'id': cid, 'level_id': lv['id'], 'old_value': lv['moon_value'], 'new_value': body['p_value'], 'reason': body['p_reason'].strip(),
+                           'requested_by': ADMIN_ID, 'requested_at': now, 'status': 'pending', 'decided_by': None, 'decided_at': None, 'decision_note': None})
+        return ok(cid)
+    if name == 'admin_decide_moon_correction':
+        c = next((x for x in STATE.corr if x['id'] == body['p_id']), None)
+        if c is None or c['status'] != 'pending': return ok({'message': 'La corrección ya no está pendiente.'}, 400)
+        if 'moon_approve' not in STATE.caps: return ok({'message': 'No tienes permiso para aprobar correcciones de lunas.'}, 400)
+        if c['requested_by'] == ADMIN_ID: return ok({'message': 'Otro administrador debe aprobar o rechazar la corrección.'}, 400)
+        if body['p_approve']:
+            lv = next(l for l in STATE.levels if l['id'] == c['level_id'])
+            STATE.audit.append({'id': len(STATE.audit) + 1, 'level_id': c['level_id'], 'old_value': lv['moon_value'], 'new_value': c['new_value'],
+                                'reason': c['reason'], 'actor': ADMIN_ID, 'requested_by': c['requested_by'], 'correction_id': c['id'], 'created_at': now})
+            lv['moon_value'] = c['new_value']
+            c.update(status='approved', decided_by=ADMIN_ID, decided_at=now, decision_note=body.get('p_note'))
+        else:
+            c.update(status='rejected', decided_by=ADMIN_ID, decided_at=now, decision_note=body.get('p_note'))
+        return ok(None)
+    if name == 'admin_cancel_moon_correction':
+        c = next((x for x in STATE.corr if x['id'] == body['p_id']), None)
+        if c is None or c['requested_by'] != ADMIN_ID or c['status'] != 'pending':
+            return ok({'message': 'Solo quien la solicitó puede cancelarla.'}, 400)
+        c.update(status='cancelled', decided_at=now)
+        return ok(None)
+    return ok(None)
 
 def handle(route, request):
     url = urlparse(request.url)
@@ -65,6 +108,8 @@ def handle(route, request):
                                  'difficulty': body.get('p_difficulty'), 'aredl_pos': None, 'pos': max(l['pos'] for l in STATE.levels) + 1, 'score_pos': None, 'created_at': None, 'moon_value': None})
             _assign_moon_values(STATE.levels, only_id=nid)
             STATE.score_recalc(); return ok(nid)
+        if name in ('admin_request_moon_correction', 'admin_decide_moon_correction', 'admin_cancel_moon_correction'):
+            return _moon_rpc(name, body, ok)
         if name == 'move_level_at':
             return ok({'from': 1, 'to': 2, 'changed': True})
         return ok(None)
@@ -79,6 +124,14 @@ def handle(route, request):
                 return ok([body], 201)
             if method == 'PATCH':
                 return ok(None, 204)
+        if table == 'admin_capabilities':
+            return ok([{'capability': c} for c in STATE.caps])
+        if table == 'moon_corrections':
+            rows = [dict(c) for c in STATE.corr]
+            if 'status=eq.pending' in path + '?' + url.query: rows = [r for r in rows if r['status'] == 'pending']
+            return ok(rows)
+        if table == 'moon_value_audit':
+            return ok([dict(a) for a in STATE.audit])
         if table == 'records_pub':
             return ok(STATE.records)
         if table == 'admins':
