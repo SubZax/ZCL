@@ -128,10 +128,27 @@ async function loadMe() {
 const inv = () => { DB = null; };
 const loadDB = async () => {
   if (DB && Date.now() - DBt < 15000) return DB;
-  const [levels, records, meta, admins] = await Promise.all([rest('levels?select=*&order=pos.asc,id.asc'), rest('records_pub?select=*&limit=5000'), rest('player_meta?select=*'), rest('admins?select=user_id,is_owner')]);
-  DB = { levels, records, meta, admins }; DBt = Date.now(); return DB;
+  // Los tags representativos de GDDL son opcionales: si la tabla no existe en un entorno, la lista sigue funcionando.
+  const [levels, records, meta, admins, gtags] = await Promise.all([rest('levels?select=*&order=pos.asc,id.asc'), rest('records_pub?select=*&limit=5000'), rest('player_meta?select=*'), rest('admins?select=user_id,is_owner'), rest('level_gddl_tags?select=level_id,react_count,rep_rank,gddl_tags(id,name,ordering)&rep_rank=not.is.null').catch(() => [])]);
+  DB = { levels, records, meta, admins, gtags }; DBt = Date.now(); return DB;
 };
 const lv = l => ({ id: l.id, name: l.name, creator: l.creator || '', gdId: l.gd_id || '', video: l.video || '', aredlPos: l.aredl_pos || null, added: l.created_at || null });
+// Datos de GDDL solo lectura. Nunca modifican la descripción ni los campos de ZCL.
+const safeHttpUrl = u => { try { const x = new URL(String(u || '')); return x.protocol === 'https:' || x.protocol === 'http:' ? x.href : ''; } catch { return ''; } };
+const gddlOf = (l, gtags = []) => {
+  const tags = gtags.filter(t => t.level_id === l.id && t.rep_rank).sort((a, b) => a.rep_rank - b.rep_rank).map(t => ({ name: t.gddl_tags?.name || '', reacts: t.react_count ?? 0 })).filter(t => t.name);
+  const rating = typeof l.gddl_rating === 'number' && Number.isFinite(l.gddl_rating) ? l.gddl_rating : null;
+  if (rating === null && !l.gddl_name && !l.gddl_showcase && !l.gddl_description && !tags.length) return null;
+  return { rating, tier: l.gddl_tier ?? null, name: l.gddl_name || '', showcase: safeHttpUrl(l.gddl_showcase), description: l.gddl_description || '', tags };
+};
+const gddlCard = g => {
+  if (!g) return '';
+  const tags = g.tags.length ? `<div class="gddl-tags" aria-label="Etiquetas representativas">${g.tags.map(t => `<span class="tag">${esc(t.name)} · ${t.reacts} reacciones</span>`).join('')}</div>` : '';
+  return `<section class="card gddl-card" aria-labelledby="gddl-h"><h2 id="gddl-h">GDDL</h2>
+    <div class="grid">${g.rating !== null ? `<div class="stat"><span>Rating GDDL</span><b>${g.rating.toLocaleString('es', { maximumFractionDigits: 2 })}</b></div>` : ''}${g.tier !== null ? `<div class="stat"><span>Tier</span><b>${esc(g.tier)}</b></div>` : ''}${g.name ? `<div class="stat"><span>Nombre GDDL</span><b>${esc(g.name)}</b></div>` : ''}</div>
+    ${g.description ? `<p class="gddl-desc">${esc(g.description)}</p>` : ''}${tags}
+    ${g.showcase ? `<p><a href="${esc(g.showcase)}" target="_blank" rel="noopener noreferrer">Ver showcase en GDDL</a></p>` : ''}</section>`;
+};
 const board = db => {
   const meta = Object.fromEntries(db.meta.map(m => [m.key, m])), t = {}, get = (n, av) => (t[norm(n)] ||= { name: n, avatar: av || '', levelPts: 0, moons: 0, levels: [], progress: [] });
   const rank = unifiedRank(db.levels), moons = moonMap(db.levels);
@@ -252,7 +269,7 @@ const H = {
   'GET levels': async () => { // todos los niveles de la lista única, con su puesto
     const db = await loadDB(), rank = unifiedRank(db.levels), mm = moonMap(db.levels);
     return db.levels.map(l => {
-      return { ...lv(l), difficulty: l.difficulty || '', position: rank.get(l.id), points: points(l.score_pos), moons: mm.get(l.id) || 0,
+      return { ...lv(l), difficulty: l.difficulty || '', position: rank.get(l.id), points: points(l.score_pos), moons: mm.get(l.id) || 0, gddl: gddlOf(l, db.gtags),
         victors: db.records.filter(r => r.level_id === l.id).map(r => ({ id: r.id, user: r.player, video: r.video || '', percent: r.percent, avatar: r.avatar_url || '' })).sort((a, b) => b.percent - a.percent) };
     });
   },
@@ -901,6 +918,7 @@ const views = {
       ${ytId(l.video) ? `<iframe src="https://www.youtube.com/embed/${ytId(l.video)}" allowfullscreen title="Vídeo del nivel"></iframe>` : ''}
       <div class="card grid"><div class="stat"><span>Creador</span><b>${esc(l.creator)}</b></div><div class="stat"><span>ID del nivel</span><b>${esc(l.gdId) || '—'}</b></div>
       <div class="stat"><span>Completado por</span><b>${full} jugadores</b></div>${l.difficulty ? `<div class="stat"><span>Dificultad</span><b><span class="tag ${dcls(l.difficulty)}">${esc(l.difficulty)}</span></b></div>` : ''}${l.difficulty === 'Extreme Demon' && l.aredlPos ? `<div class="stat"><span>Puesto en la AREDL</span><b>#${l.aredlPos}</b></div>` : ''}</div>
+      ${gddlCard(l.gddl)}
       <h2>Victors (${vic.length})</h2>${vic.length ? `<div class="victors">${vic.map(victorCard).join('')}</div>` : '<div class="card">Todavía nadie de la comunidad ha completado este nivel.</div>'}
       <h2>Progress (${prog.length})</h2>${prog.length ? `<div class="victors">${prog.map(victorCard).join('')}</div>` : '<div class="card">Todavía nadie tiene progreso en este nivel.</div>'}`;
   },

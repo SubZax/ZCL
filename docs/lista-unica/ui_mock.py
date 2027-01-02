@@ -32,6 +32,7 @@ class State:
         self.corr = []       # moon_corrections
         self.audit = []      # moon_value_audit
         self.next_corr = 1
+        self.gtags = []      # level_gddl_tags (solo lectura en la vista pública)
         self.levels = [dict(l, plus=False) for l in copy.deepcopy(SNAP['levels'])]
         _assign_moon_values(self.levels)  # como la migración: valor fijo de la curva vigente
         self.records = copy.deepcopy(SNAP['records'])
@@ -124,6 +125,8 @@ def handle(route, request):
                 return ok([body], 201)
             if method == 'PATCH':
                 return ok(None, 204)
+        if table == 'level_gddl_tags':
+            return ok([dict(t) for t in STATE.gtags])
         if table == 'admin_capabilities':
             return ok([{'capability': c} for c in STATE.caps])
         if table == 'moon_corrections':

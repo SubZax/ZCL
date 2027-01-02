@@ -99,6 +99,21 @@ with sync_playwright() as p:
     check('reglamento: texto exacto del valor fijo de lunas', RULE in page.inner_text('.rules-lunas'))
     check('reglamento: aclara las correcciones administrativas', 'corrección' in page.inner_text('.rules-lunas').lower())
 
+    # 9b. Vista pública de nivel con datos GDDL (solo lectura): rating, tier, nombre, descripción y tags representativos
+    g_lv = M.STATE.levels[0]
+    g_lv.update(gddl_rating=5.4321, gddl_tier=2, gddl_name='Nombre GDDL de prueba', gddl_showcase='https://gdladder.com/level/1', gddl_description='Descripción de GDDL, no de ZCL')
+    M.STATE.gtags = [{'level_id': g_lv['id'], 'react_count': 9, 'rep_rank': 1, 'gddl_tags': {'id': 1, 'name': 'Etiqueta principal', 'ordering': 1}},
+                     {'level_id': g_lv['id'], 'react_count': 4, 'rep_rank': 2, 'gddl_tags': {'id': 2, 'name': 'Etiqueta secundaria', 'ordering': 2}},
+                     {'level_id': g_lv['id'], 'react_count': 1, 'rep_rank': None, 'gddl_tags': {'id': 3, 'name': 'No representativa', 'ordering': 3}}]
+    go(f"#/level/{g_lv['id']}"); page.reload(); page.wait_for_selector('.gddl-card', timeout=10000)  # recarga: loadDB tiene caché de 15 s
+    gt = page.inner_text('.gddl-card')
+    check('GDDL público: rating y tier visibles', '5,43' in gt or '5.43' in gt, gt[:120])
+    check('GDDL público: nombre, descripción y showcase', 'Nombre GDDL de prueba' in gt and 'Descripción de GDDL, no de ZCL' in gt and page.locator('.gddl-card a[href="https://gdladder.com/level/1"]').count() == 1)
+    check('GDDL público: solo los dos tags representativos, en orden', 'Etiqueta principal' in gt and 'Etiqueta secundaria' in gt and 'No representativa' not in gt and gt.index('Etiqueta principal') < gt.index('Etiqueta secundaria'))
+    g_lv.update(gddl_rating=None, gddl_tier=None, gddl_name=None, gddl_showcase=None, gddl_description=None); M.STATE.gtags = []
+    go(f"#/level/{M.STATE.levels[1]['id']}"); page.reload(); page.wait_for_timeout(600)
+    check('GDDL público: sin datos no aparece la tarjeta', page.locator('.gddl-card').count() == 0)
+
     # 10. Panel admin > Lunas: selector solo con E/M/H, validación, solicitud, aprobación de otro admin, permisos
     emh = [l for l in M.STATE.levels if l['difficulty'] in M.EMH]
     go('#/admin'); page.wait_for_selector('[data-at="lunas"]', timeout=15000)
