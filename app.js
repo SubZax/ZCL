@@ -1756,14 +1756,14 @@ async function gddlAct(kind) {
 }
 document.addEventListener('change', e => { if (e.target?.id === 'gddl-ok') { const b = document.getElementById('gddl-apply'); if (b) b.disabled = !e.target.checked; } });
 // ---------- Lunas: consulta, solicitud, aprobación e historial (panel admin) ----------
-// Toda comprobación real está en la base de datos (RPC con is_admin y capacidades). Aquí solo se ocultan acciones no permitidas.
+// Toda comprobación real está en la base de datos (RPC con is_owner()). Aquí solo se ocultan acciones no permitidas.
 const LUNAS_EMH = ['Easy Demon', 'Medium Demon', 'Hard Demon'];
 const lunasPanel = () => `<div class="card lunas" id="lunas-root"><h2 class="ah">Lunas de niveles</h2>
   <p class="hint">Cada nivel Easy, Medium y Hard Demon tiene un valor fijo de lunas. Solo se corrige de forma individual: la corrección exige un motivo y la aprueba otro administrador con permiso. No hay recálculos globales.</p>
   <div class="msg" id="lunas-msg" role="status" aria-live="polite"></div>
   <div id="lunas-out" aria-live="polite"><p class="hint">Cargando…</p></div></div>`;
-let LUNAS = null; // { caps, levels, pend, hist, aud, users }
-const lunasCap = c => !!LUNAS && LUNAS.caps.includes(c);
+let LUNAS = null; // { owner, levels, pend, hist, aud, users }
+const lunasCap = () => !!LUNAS && LUNAS.owner;  // solicitar, aprobar, rechazar y cancelar: solo propietarios (admins.is_owner)
 const lunasUser = id => (LUNAS?.users?.[id]) || (id ? String(id).slice(0, 8) : '—');
 const lunasWhen = t => t ? new Date(t).toLocaleString('es', { dateStyle: 'short', timeStyle: 'short' }) : '—';
 const lunasMsg = (t, ok) => { const m = document.getElementById('lunas-msg'); if (m) { m.textContent = t; m.className = 'msg' + (ok ? ' ok' : ''); } };
@@ -1771,8 +1771,7 @@ const lunasLevelName = id => LUNAS?.levels.find(l => String(l.id) === String(id)
 async function lunasLoad() {
   const out = document.getElementById('lunas-out'); if (!out || !me) return;
   try {
-    const [caps, levels, pend, hist, aud] = await Promise.all([
-      rest(`admin_capabilities?select=capability&user_id=eq.${me.id}`),
+    const [levels, pend, hist, aud] = await Promise.all([
       rest(`levels?select=id,name,difficulty,pos,moon_value&difficulty=in.(${LUNAS_EMH.map(x => `"${x}"`).join(',')})&order=pos.asc`),
       rest('moon_corrections?select=*&status=eq.pending&order=requested_at.asc'),
       rest('moon_corrections?select=*&order=requested_at.desc&limit=200'),
@@ -1782,7 +1781,7 @@ async function lunasLoad() {
     if (ids.length) (await rest(`profiles?select=id,username&id=in.(${ids.join(',')})`)).forEach(p => { users[p.id] = p.username; });
     // Defensa en cliente: el selector solo admite Easy, Medium y Hard Demon.
     const emh = levels.filter(l => LUNAS_EMH.includes(l.difficulty));
-    LUNAS = { caps: caps.map(c => c.capability), levels: emh, pend, hist, aud, users };
+    LUNAS = { owner: !!me.owner, levels: emh, pend, hist, aud, users };
     lunasRender();
   } catch (er) { out.innerHTML = `<p class="msg">${esc(er.message)}</p>`; }
 }
@@ -1791,9 +1790,9 @@ function lunasRender() {
   const sel = document.getElementById('lunas-level')?.value || (LUNAS.levels[0] ? String(LUNAS.levels[0].id) : '');
   const opts = LUNAS.levels.map(l => `<option value="${l.id}"${String(l.id) === sel ? ' selected' : ''}>#${l.pos} ${esc(l.name)} · ${esc(l.difficulty)} · 🌙 ${l.moon_value ?? '—'}</option>`).join('');
   const lv = LUNAS.levels.find(l => String(l.id) === sel);
-  const canReq = lunasCap('moon_request'), canApp = lunasCap('moon_approve');
+  const canReq = lunasCap(), canApp = lunasCap();
   const pendLevel = id => LUNAS.pend.some(p => String(p.level_id) === String(id));
-  const capNote = `<p class="hint">Tus permisos: ${canReq ? 'solicitar correcciones' : 'sin permiso para solicitar'} · ${canApp ? 'aprobar o rechazar' : 'sin permiso para aprobar'}.</p>`;
+  const capNote = canReq ? '' : '<p class="hint">Solo los propietarios pueden solicitar, aprobar, rechazar o cancelar correcciones de lunas.</p>';
   const form = `<div class="lunas-form">
     <label for="lunas-level">Nivel</label><select id="lunas-level">${opts}</select>
     <p class="lunas-cur">Valor actual: <b>🌙 ${lv?.moon_value ?? '—'}</b>${pendLevel(sel) ? ' · <span class="tag prog">corrección pendiente</span>' : ''}</p>

@@ -28,7 +28,7 @@ def _assign_moon_values(levels, only_id=None):
 
 class State:
     def __init__(self):
-        self.caps = ['moon_request', 'moon_approve']   # capacidades del administrador de prueba
+        self.owner = True   # admins.is_owner del administrador de prueba (autorización de lunas)
         self.corr = []       # moon_corrections
         self.audit = []      # moon_value_audit
         self.next_corr = 1
@@ -53,8 +53,8 @@ def _moon_rpc(name, body, ok):
     from datetime import datetime, timezone
     now = datetime.now(timezone.utc).isoformat()
     if name == 'admin_request_moon_correction':
-        if not STATE.caps or 'moon_request' not in STATE.caps:
-            return ok({'message': 'No tienes permiso para solicitar correcciones de lunas.'}, 400)
+        if not STATE.owner:
+            return ok({'message': 'Solo propietarios pueden solicitar correcciones de lunas.'}, 400)
         lv = next((l for l in STATE.levels if l['id'] == body['p_level']), None)
         if lv is None or lv['difficulty'] not in EMH: return ok({'message': 'Solo los niveles Easy, Medium y Hard Demon tienen lunas.'}, 400)
         if not (1 <= body['p_value'] <= 65): return ok({'message': 'El valor de lunas debe estar entre 1 y 65.'}, 400)
@@ -68,8 +68,8 @@ def _moon_rpc(name, body, ok):
     if name == 'admin_decide_moon_correction':
         c = next((x for x in STATE.corr if x['id'] == body['p_id']), None)
         if c is None or c['status'] != 'pending': return ok({'message': 'La corrección ya no está pendiente.'}, 400)
-        if 'moon_approve' not in STATE.caps: return ok({'message': 'No tienes permiso para aprobar correcciones de lunas.'}, 400)
-        if c['requested_by'] == ADMIN_ID: return ok({'message': 'Otro administrador debe aprobar o rechazar la corrección.'}, 400)
+        if not STATE.owner: return ok({'message': 'Solo propietarios pueden aprobar o rechazar correcciones de lunas.'}, 400)
+        if c['requested_by'] == ADMIN_ID: return ok({'message': 'Otro propietario debe aprobar o rechazar la corrección.'}, 400)
         if body['p_approve']:
             lv = next(l for l in STATE.levels if l['id'] == c['level_id'])
             STATE.audit.append({'id': len(STATE.audit) + 1, 'level_id': c['level_id'], 'old_value': lv['moon_value'], 'new_value': c['new_value'],
@@ -127,8 +127,6 @@ def handle(route, request):
                 return ok(None, 204)
         if table == 'level_gddl_tags':
             return ok([dict(t) for t in STATE.gtags])
-        if table == 'admin_capabilities':
-            return ok([{'capability': c} for c in STATE.caps])
         if table == 'moon_corrections':
             rows = [dict(c) for c in STATE.corr]
             if 'status=eq.pending' in path + '?' + url.query: rows = [r for r in rows if r['status'] == 'pending']
@@ -138,7 +136,7 @@ def handle(route, request):
         if table == 'records_pub':
             return ok(STATE.records)
         if table == 'admins':
-            return ok([{'user_id': ADMIN_ID, 'is_owner': True}])
+            return ok([{'user_id': ADMIN_ID, 'is_owner': STATE.owner}])
         if table == 'profiles':
             return ok([{'id': ADMIN_ID, 'username': 'admin_test', 'avatar_url': None, 'needs_setup': False}])
         if method in ('POST', 'PATCH', 'DELETE', 'PUT'):

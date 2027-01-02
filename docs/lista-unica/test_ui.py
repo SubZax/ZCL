@@ -147,11 +147,12 @@ with sync_playwright() as p:
     # Historial consultable por nivel
     check('lunas: historial con filtro por nivel', page.locator('#lunas-hf').count() == 1 and page.locator('#lunas-hf option').count() >= 1)
 
-    # Sin permiso de solicitud: el botón queda deshabilitado
-    saved_caps = list(M.STATE.caps); M.STATE.caps = ['moon_approve']
+    # Administrador sin is_owner: no puede solicitar ni ve acciones de aprobación
+    M.STATE.owner = False
     go('#/admin'); page.click('[data-at="lunas"]'); page.wait_for_selector('#lunas-level', timeout=10000)
-    check('lunas: sin capacidad moon_request el botón de solicitud está deshabilitado', page.locator('[data-lunas="request"]').is_disabled())
-    M.STATE.caps = saved_caps
+    check('lunas: administrador sin is_owner no puede solicitar (botón deshabilitado)', page.locator('[data-lunas="request"]').is_disabled())
+    check('lunas: administrador sin is_owner no ve botones de aprobación', page.locator('[data-lunas="approve"]').count() == 0)
+    M.STATE.owner = True
 
     check('sin errores de página', errors == [], '; '.join(errors)[:300])
     browser.close()
