@@ -84,30 +84,22 @@ begin
   if not v_ok then raise exception 'T6 FALLA: authenticated pudo escribir moon_value'; end if;
   raise notice 'T6 OK: escritura directa de moon_value denegada';
 
-  -- T7: corrección administrativa: motivo obligatorio, rango, solo E/M/H, auditada
-  begin perform public.admin_set_moon_value(v_mid, 10, 'corta'); v_msg := 'sin error'; exception when others then v_msg := sqlerrm; end;
-  if v_msg not like '%motivo%' then raise exception 'T7 FALLA: motivo corto aceptado (%)', v_msg; end if;
-  begin perform public.admin_set_moon_value(v_mid, 70, 'fuera de rango de prueba'); v_msg := 'sin error'; exception when others then v_msg := sqlerrm; end;
-  if v_msg not like '%entre 1 y 65%' then raise exception 'T7 FALLA: valor 70 aceptado'; end if;
-  begin perform public.admin_set_moon_value(
-          (select id from public.levels where difficulty = 'Extreme Demon' limit 1), 10, 'prueba de extreme');
-        v_msg := 'sin error'; exception when others then v_msg := sqlerrm; end;
-  if v_msg not like '%Easy, Medium y Hard%' then raise exception 'T7 FALLA: Extreme aceptado'; end if;
-  perform public.admin_set_moon_value(v_mid, 17, 'corrección de prueba auditada');
-  if (select moon_value from public.levels where id = v_mid) <> 17 then raise exception 'T7 FALLA: no se aplicó'; end if;
-  select count(*) into v_audit from public.moon_value_audit where level_id = v_mid and new_value = 17 and reason = 'corrección de prueba auditada';
-  if v_audit <> 1 then raise exception 'T7 FALLA: auditoría ausente'; end if;
-  perform set_config('request.jwt.claims', json_build_object('sub','22222222-2222-2222-2222-222222222222')::text, true);
-  begin perform public.admin_set_moon_value(v_mid, 9, 'intento de usuario no admin'); v_msg := 'sin error'; exception when others then v_msg := sqlerrm; end;
-  if v_msg not like '%Solo administradores%' then raise exception 'T7 FALLA: no admin pudo corregir (%)', v_msg; end if;
-  perform set_config('request.jwt.claims', json_build_object('sub','11111111-2222-3333-4444-555555555555')::text, true);
-  raise notice 'T7 OK: corrección exige admin, motivo, rango y E/M/H; queda auditada';
+  -- T7: la guardia impide escribir moon_value fuera de asignación o corrección aprobada
+  v_ok := true;
+  begin
+    update public.levels set moon_value = 5 where id = v_mid;
+    v_ok := false;
+  exception when raise_exception then
+    v_ok := true;
+  end;
+  if not v_ok then raise exception 'T7 FALLA: la guardia permitió escribir moon_value'; end if;
+  raise notice 'T7 OK: guardia de escritura activa (solo asignación o corrección aprobada)';
 
-  -- T8: total final = 194 + nueva lunas de prueba (la corrección y el alta se contabilizan) y sin otros cambios
+  -- T8: ningún valor ajeno cambia en toda la prueba salvo el nivel nuevo
   select count(*) into v_bad from t_pre5 b join public.levels l using (id)
-   where b.id <> v_mid and b.moon_value is distinct from l.moon_value;
-  if v_bad <> 0 then raise exception 'T8 FALLA: % valores ajenos cambiaron', v_bad; end if;
-  raise notice 'T8 OK: solo cambian el nivel corregido y el nivel nuevo';
+   where b.moon_value is distinct from l.moon_value;
+  if v_bad <> 0 then raise exception 'T8 FALLA: % valores cambiaron', v_bad; end if;
+  raise notice 'T8 OK: ningún valor existente cambió';
 end $$;
 
 rollback;

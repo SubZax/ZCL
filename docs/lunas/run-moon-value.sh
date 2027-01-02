@@ -36,6 +36,7 @@ psql -d $DB -v ON_ERROR_STOP=1 -1 -q -f "$LISTA/moon-curve.sql"
 psql -d $DB -v ON_ERROR_STOP=1 -q -f "$GDDL/migration_gddl_v4.sql" >/dev/null
 ref "$TMP/ref-curve.txt"
 psql -d $DB -v ON_ERROR_STOP=1 -1 -q -f "$HERE/migration_moon_value.sql"
+psql -d $DB -v ON_ERROR_STOP=1 -1 -q -f "$HERE/migration_moon_corrections.sql"
 ref "$TMP/ref-frozen.txt"
 if diff -q "$TMP/ref-curve.txt" "$TMP/ref-frozen.txt" >/dev/null; then
   echo "moon_value preserva puntos, lunas por jugador, total y récords: OK"
@@ -43,8 +44,17 @@ else
   echo "moon_value: DIFERENCIAS respecto a la curva previa"; diff "$TMP/ref-curve.txt" "$TMP/ref-frozen.txt" || true; exit 1
 fi
 
-psql -d $DB -v ON_ERROR_STOP=1 -q -f "$HERE/test_moon_value_staging.sql" 2>&1 | grep -E "NOTICE:  T|ERROR|FALLA" | sed 's/^.*NOTICE:  //'
-psql -d $DB -v ON_ERROR_STOP=1 -q -f "$LISTA/tests-single-list.sql" 2>&1 | grep -E "NOTICE:  (PASS|FIN)|FAIL|ERROR" | sed 's/^.*NOTICE:  //' || true
-psql -d $DB -v ON_ERROR_STOP=1 -q -f "$GDDL/test_gddl_staging.sql" 2>&1 | grep -E "OK|FAIL|FALLA|RESUMEN|ERROR" | sed 's/^.*NOTICE:  //' || true
-psql -d $DB -v ON_ERROR_STOP=1 -q -f "$GDDL/test_gddl_permissions.sql" 2>&1 | grep -E "OK|FAIL|FALLA|RESUMEN|ERROR" | sed 's/^.*NOTICE:  //' || true
+run_test() { # $1 = archivo SQL, $2 = patrón de líneas a mostrar, $3 = nombre
+  local out="$TMP/$3.out"
+  if ! psql -d $DB -X -v ON_ERROR_STOP=1 -q -f "$1" > "$out" 2>&1; then
+    echo "FALLO en $3:"; grep -E "ERROR|FALLA|CONTEXT|DETAIL" "$out" | head -20; return 1
+  fi
+  { grep -E "$2" "$out" || true; } | sed 's/^.*NOTICE:  //'
+}
+run_test "$HERE/test_moon_value_staging.sql" "NOTICE:  T|FALLA" moon_value
+run_test "$HERE/test_moon_corrections_staging.sql" "NOTICE:  C|FALLA" correcciones
+run_test "$HERE/test_moon_readers_staging.sql" "NOTICE:  T-R|FALLA" lectores_lunas
+run_test "$LISTA/tests-single-list.sql" "NOTICE:  (PASS|FIN)|FAIL" lista_unica || true
+run_test "$GDDL/test_gddl_staging.sql" "OK|FALLA|RESUMEN" gddl_staging
+run_test "$GDDL/test_gddl_permissions.sql" "OK|FALLA|RESUMEN" gddl_permisos
 echo "== hecho"
