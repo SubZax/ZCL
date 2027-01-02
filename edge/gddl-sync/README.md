@@ -29,3 +29,9 @@ Sincronización manual de datos de GDDL v4 para los niveles Easy, Medium, Hard e
 - Descripciones y `ordering` del catálogo: pendientes de los valores reales.
 - Validado con Deno 2.9 (`deno check` y `deno test`). Pendiente: ejecución en el runtime de Supabase de staging (ver INTEGRATION.md).
 - Despliegue, secreto `GDDL_KEY` y migración en producción: requieren autorización de Subzax.
+
+## Lunas y datos públicos
+- Las lunas se leen de `levels.moon_value` (valor fijo). La sincronización nunca lo escribe; ver `docs/lunas/README.md`.
+- La vista previa muestra el impacto con valores fijos: reordenar niveles no cambia lunas.
+- La web muestra de solo lectura el rating, tier, nombre, descripción y los dos tags representativos de GDDL (`level_gddl_tags`, `rep_rank` 1 y 2). Si esas tablas no existen en un entorno, la lista funciona sin esa tarjeta.
+- Pruebas: `node --test test/*.test.ts` y `python3 -m deno test --allow-all test/` (43/43 cada una en la última regresión).

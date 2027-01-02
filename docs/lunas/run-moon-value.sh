@@ -5,6 +5,9 @@
 # El snapshot y la línea base viven fuera del repositorio (contienen datos de la comunidad).
 set -euo pipefail
 export PGHOST=${PGHOST:-/tmp/pgfase0} PGPORT=${PGPORT:-55432} PGUSER=${PGUSER:-postgres}
+# Protección: solo staging local. Cualquier otro host se rechaza antes de tocar nada.
+case "$PGHOST" in /tmp/pgfase0|localhost|127.0.0.1) ;; *) echo "Rechazado: PGHOST=$PGHOST no es el staging local"; exit 2;; esac
+[ "$PGPORT" = 55432 ] || { echo "Rechazado: PGPORT=$PGPORT no es el staging local (55432)"; exit 2; }
 HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$(dirname "$(dirname "$HERE")")"
 LISTA="$REPO/docs/lista-unica"; GDDL="$REPO/docs/gddl"
 SNAP="$1"; BASE_PROD="$2"; TRIG="$3"
