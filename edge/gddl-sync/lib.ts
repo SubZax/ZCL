@@ -182,8 +182,14 @@ export function buildSyncPlan(levels: ZclLevel[], fetched: Map<string, Fetched>,
 }
 
 // ---------- Lunas y impacto por jugador ----------
-// Lunas: curva sobre Easy/Medium/Hard por puesto unificado (mismo criterio que moonMap de app.js). Extreme e Insane: 0.
-export function moonValues(levels: { id: number; pos: number; difficulty: string | null }[]): Map<number, number> {
+// Lunas congeladas: cada nivel Easy/Medium/Hard tiene moon_value fijo (asignado al ingresar con la curva vigente).
+// Mover niveles o sincronizar GDDL no lo cambia. Extreme e Insane: 0. Sin valor (null): 0.
+export function moonValues(levels: { id: number; difficulty: string | null; moon_value: number | null }[]): Map<number, number> {
+  return new Map(levels.filter(l => ['Easy Demon', 'Medium Demon', 'Hard Demon'].includes(l.difficulty ?? ''))
+    .map(l => [l.id, l.moon_value ?? 0]));
+}
+// Curva por posición: solo para asignar el valor al ingresar (espejo de _level_moon_curve en la BD). No se usa para recompensas.
+export function moonCurveByPosition(levels: { id: number; pos: number; difficulty: string | null }[]): Map<number, number> {
   const e = levels.filter(l => ['Easy Demon', 'Medium Demon', 'Hard Demon'].includes(l.difficulty ?? ''))
     .sort((a, b) => (a.pos - b.pos) || (a.id - b.id));
   const n = e.length;
@@ -197,8 +203,8 @@ export interface PlayerImpactRow {
 // Impacto por jugador: solo récords al 100 %, igual que _player_standing. No modifica nada: calcula antes/después.
 export function playerImpact(
   completions: { player_lc: string; name: string; level_id: number }[],
-  before: { id: number; pos: number; difficulty: string | null }[],
-  after: { id: number; pos: number; difficulty: string | null }[],
+  before: { id: number; pos: number; difficulty: string | null; moon_value: number | null }[],
+  after: { id: number; pos: number; difficulty: string | null; moon_value: number | null }[],
 ): { players: PlayerImpactRow[]; affected: number; totals: { points_diff: number; moons_diff: number } } {
   const sb = scoreRanks(before), sa = scoreRanks(after);
   const mb = moonValues(before), ma = moonValues(after);

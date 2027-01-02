@@ -34,7 +34,13 @@ create temp table t_runs (k text, id bigint);
 insert into t_runs values ('ok', :run_ok);
 
 -- 1. Aplicación correcta
+create temp table t_moon_pre as select id, moon_value from public.levels;
 select public.gddl_apply_run((select id from t_runs where k='ok')) as resultado;
+do $$ begin
+  if exists (select 1 from t_moon_pre b join public.levels l using (id) where b.moon_value is distinct from l.moon_value)
+    then raise exception 'FALLA: gddl_apply_run cambió moon_value'; end if;
+  raise notice 'OK: gddl_apply_run no cambia moon_value';
+end $$;
 
 -- 2. Datos GDDL escritos; difficulty, name, creator, video NO cambian
 do $$ begin

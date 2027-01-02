@@ -10,9 +10,26 @@ def fake_jwt():
     b = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip('=')
     return b({'alg': 'HS256'}) + '.' + b({'sub': ADMIN_ID, 'email': 'admin@test.local', 'exp': 4102444800, 'app_metadata': {'provider': 'discord'}}) + '.sig'
 
+
+EMH = ('Easy Demon', 'Medium Demon', 'Hard Demon')
+def _curve_map(levels):
+    """Curva vigente por posición (espejo de _level_moon_curve en la BD)."""
+    import math
+    e = sorted([l for l in levels if l['difficulty'] in EMH], key=lambda l: (l['pos'], l['id']))
+    n = len(e)
+    return {l['id']: (65 if n <= 1 else math.floor(1 + 64 * ((n - k) / (n - 1)) ** 1.5 + 0.5)) for k, l in enumerate(e, start=1)}
+
+def _assign_moon_values(levels, only_id=None):
+    """Asigna moon_value a E/M/H sin valor (o solo a only_id). Nunca cambia valores ya asignados."""
+    cm = _curve_map(levels)
+    for l in levels:
+        if l['difficulty'] in EMH and l.get('moon_value') is None and (only_id is None or l['id'] == only_id):
+            l['moon_value'] = cm[l['id']]
+
 class State:
     def __init__(self):
         self.levels = [dict(l, plus=False) for l in copy.deepcopy(SNAP['levels'])]
+        _assign_moon_values(self.levels)  # como la migración: valor fijo de la curva vigente
         self.records = copy.deepcopy(SNAP['records'])
         self.log = []          # escrituras recibidas: (método, tabla/rpc, cuerpo)
         self.next_id = max(l['id'] for l in self.levels) + 1
@@ -45,7 +62,8 @@ def handle(route, request):
             if body.get('p_plus'): return ok({'message': 'La Lista + ya no existe: añade el nivel a la lista única.', 'code': 'P0001'}, 400)
             nid = STATE.next_id; STATE.next_id += 1
             STATE.levels.append({'id': nid, 'name': body['p_name'], 'creator': body.get('p_creator', ''), 'gd_id': body.get('p_gd_id', ''), 'video': body.get('p_video', ''), 'plus': False,
-                                 'difficulty': body.get('p_difficulty'), 'aredl_pos': None, 'pos': max(l['pos'] for l in STATE.levels) + 1, 'score_pos': None, 'created_at': None})
+                                 'difficulty': body.get('p_difficulty'), 'aredl_pos': None, 'pos': max(l['pos'] for l in STATE.levels) + 1, 'score_pos': None, 'created_at': None, 'moon_value': None})
+            _assign_moon_values(STATE.levels, only_id=nid)
             STATE.score_recalc(); return ok(nid)
         if name == 'move_level_at':
             return ok({'from': 1, 'to': 2, 'changed': True})

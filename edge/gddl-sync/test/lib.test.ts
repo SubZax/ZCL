@@ -95,22 +95,33 @@ test('plan: rating/tier/nombre/showcase; sin campo difficulty; band_mismatch pen
   assert.ok(!p.updates.some(u => u.id === 3));
 });
 
-test('lunas: curva 65 → 1 sobre Easy/Medium/Hard, igual que moonMap de app.js', () => {
+test('lunas congeladas: moonValues lee moon_value, no la posición; Extreme/Insane y null = 0', () => {
+  const lv = [
+    { id: 1, difficulty: 'Easy Demon', moon_value: 65 }, { id: 2, difficulty: 'Medium Demon', moon_value: 20 },
+    { id: 3, difficulty: 'Hard Demon', moon_value: null }, { id: 9, difficulty: 'Insane Demon', moon_value: 50 },
+  ];
+  const m = L.moonValues(lv);
+  assert.equal(m.get(1), 65); assert.equal(m.get(2), 20); assert.equal(m.get(3), 0); assert.equal(m.has(9), false);
+});
+test('curva por posición (espejo de la asignación): 65 → 1 sobre Easy/Medium/Hard', () => {
   const lv = [1, 2, 3, 4].map(i => ({ id: i, pos: i, difficulty: 'Easy Demon' }))
     .concat([{ id: 9, pos: 9, difficulty: 'Insane Demon' }]);
-  const m = L.moonValues(lv);
+  const m = L.moonCurveByPosition(lv);
   assert.equal(m.get(1), 65); assert.equal(m.get(4), 1); assert.equal(m.has(9), false);
   assert.equal(m.get(2), Math.round(1 + 64 * Math.pow(2 / 3, 1.5)));
 });
-test('impacto por jugador: Insane que sube gana puntos; lunas de Easy que bajan pierden', () => {
+test('impacto por jugador: Insane que sube gana puntos; lunas no cambian al reordenar', () => {
+  // Lunas fijas: Easy 20 = 65 y Easy 21 = 30 (valores asignados al ingresar)
   const before = [
-    { id: 10, pos: 2, difficulty: 'Insane Demon' }, { id: 11, pos: 5, difficulty: 'Extreme Demon' }, { id: 12, pos: 8, difficulty: 'Insane Demon' },
-    { id: 20, pos: 1, difficulty: 'Easy Demon' }, { id: 21, pos: 3, difficulty: 'Easy Demon' },
+    { id: 10, pos: 2, difficulty: 'Insane Demon', moon_value: null }, { id: 11, pos: 5, difficulty: 'Extreme Demon', moon_value: null },
+    { id: 12, pos: 8, difficulty: 'Insane Demon', moon_value: null },
+    { id: 20, pos: 1, difficulty: 'Easy Demon', moon_value: 65 }, { id: 21, pos: 3, difficulty: 'Easy Demon', moon_value: 30 },
   ];
-  // Y (12) sube a pos 2; X (10) baja a pos 8; y las Easy 20 y 21 intercambian puestos
+  // Y (12) sube a pos 2; X (10) baja a pos 8; las Easy 20 y 21 intercambian puestos
   const after = [
-    { id: 10, pos: 8, difficulty: 'Insane Demon' }, { id: 11, pos: 5, difficulty: 'Extreme Demon' }, { id: 12, pos: 2, difficulty: 'Insane Demon' },
-    { id: 20, pos: 3, difficulty: 'Easy Demon' }, { id: 21, pos: 1, difficulty: 'Easy Demon' },
+    { id: 10, pos: 8, difficulty: 'Insane Demon', moon_value: null }, { id: 11, pos: 5, difficulty: 'Extreme Demon', moon_value: null },
+    { id: 12, pos: 2, difficulty: 'Insane Demon', moon_value: null },
+    { id: 20, pos: 3, difficulty: 'Easy Demon', moon_value: 65 }, { id: 21, pos: 1, difficulty: 'Easy Demon', moon_value: 30 },
   ];
   const comps = [
     { player_lc: 'ana', name: 'Ana', level_id: 12 }, { player_lc: 'ana', name: 'Ana', level_id: 20 },
@@ -121,8 +132,9 @@ test('impacto por jugador: Insane que sube gana puntos; lunas de Easy que bajan 
   assert.equal(ana.points.current, L.levelPoints(3));     // Y estaba en score 3
   assert.equal(ana.points.estimated, L.levelPoints(1));   // y pasa a score 1
   assert.ok(ana.points.diff > 0);
-  // Easy 20 pasa de puesto 1 (65 lunas) a puesto 3 (1 luna): Ana pierde 64 lunas
-  assert.equal(ana.moons.current, 65); assert.equal(ana.moons.estimated, 1); assert.equal(ana.moons.diff, -64);
+  // Easy 20 cambia de puesto pero conserva sus 65 lunas: sin diferencia de lunas
+  assert.equal(ana.moons.current, 65); assert.equal(ana.moons.estimated, 65); assert.equal(ana.moons.diff, 0);
   assert.ok(!r.players.some(p => p.player_lc === 'luis'));  // Extreme sin cambio no aparece
   assert.equal(r.affected, 1);
+  assert.equal(r.totals.moons_diff, 0);
 });

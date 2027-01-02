@@ -6,9 +6,9 @@ import { DEATH_MOON_JSON, ACROPOLIS_TAGS_JSON, CATALOG_JSON, ACROPOLIS_JSON, NO_
 
 // Niveles ZCL de prueba (gd_id reales). Estado actual sin datos GDDL todavía.
 const ROWS = (): ZclRow[] => [
-  { id: 1, gd_id: '8660411', name: 'Death Moon', difficulty: 'Easy Demon', pos: 10, aredlPos: null, score_pos: null, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null },
-  { id: 2, gd_id: '5155022', name: 'Acropolis', difficulty: 'Insane Demon', pos: 11, aredlPos: null, score_pos: 1, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null },
-  { id: 3, gd_id: '111', name: 'Extreme X', difficulty: 'Extreme Demon', pos: 12, aredlPos: 250, score_pos: 2, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null },
+  { id: 1, gd_id: '8660411', name: 'Death Moon', difficulty: 'Easy Demon', pos: 10, aredlPos: null, score_pos: null, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null, moon_value: null },
+  { id: 2, gd_id: '5155022', name: 'Acropolis', difficulty: 'Insane Demon', pos: 11, aredlPos: null, score_pos: 1, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null, moon_value: null },
+  { id: 3, gd_id: '111', name: 'Extreme X', difficulty: 'Extreme Demon', pos: 12, aredlPos: 250, score_pos: 2, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null, moon_value: null },
 ];
 const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 const noSleep = async () => {};
@@ -60,9 +60,9 @@ test('sincronización feliz: vista previa con todos los campos requeridos', asyn
 test('efecto en score_pos/puntos: un Insane que sube gana puntos; un Extreme no cambia de rango', async () => {
   // X (Insane, pos 2, rating 1), E (Extreme, pos 5, fijo), Y (Insane, pos 8, rating 9). Y pasa a pos 2.
   const rows: ZclRow[] = [
-    { id: 10, gd_id: '201', name: 'X', difficulty: 'Insane Demon', pos: 2, aredlPos: null, score_pos: 1, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null },
-    { id: 11, gd_id: '202', name: 'E', difficulty: 'Extreme Demon', pos: 5, aredlPos: 250, score_pos: 2, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null },
-    { id: 12, gd_id: '203', name: 'Y', difficulty: 'Insane Demon', pos: 8, aredlPos: null, score_pos: 3, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null },
+    { id: 10, gd_id: '201', name: 'X', difficulty: 'Insane Demon', pos: 2, aredlPos: null, score_pos: 1, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null, moon_value: null },
+    { id: 11, gd_id: '202', name: 'E', difficulty: 'Extreme Demon', pos: 5, aredlPos: 250, score_pos: 2, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null, moon_value: null },
+    { id: 12, gd_id: '203', name: 'Y', difficulty: 'Insane Demon', pos: 8, aredlPos: null, score_pos: 3, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null, moon_value: null },
   ];
   const mk = (id: number, rating: number) => ({ ['/levels/' + id]: () => ok({ levelId: id, rating, Meta: { name: 'N' + id, description: null, difficulty: 'insane', showcase: null } }), ['/levels/' + id + '/tags']: () => ok({ Count: 0, value: [] }) } as Record<string, () => Response>);
   const routes = { '/tags': () => ok(CATALOG_JSON), ...mk(201, 1), ...mk(203, 9) };
@@ -145,7 +145,7 @@ function sbMock(opts: { admin: boolean; applyOk?: boolean; applyMessage?: string
     if (u.endsWith('/rest/v1/rpc/is_admin')) return ok(opts.admin);
     if (u.endsWith('/auth/v1/user')) return ok({ id: 'admin-1' });
     if (u.includes('/rest/v1/records')) return ok([]);
-    if (u.includes('/rest/v1/levels?')) return ok(ROWS().map(r => ({ id: r.id, gd_id: r.gd_id, name: r.name, difficulty: r.difficulty, pos: r.pos, aredl_pos: null, score_pos: r.score_pos, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null })));
+    if (u.includes('/rest/v1/levels?')) return ok(ROWS().map(r => ({ id: r.id, gd_id: r.gd_id, name: r.name, difficulty: r.difficulty, pos: r.pos, aredl_pos: null, score_pos: r.score_pos, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null, moon_value: null })));
     if (u.endsWith('/rest/v1/gddl_sync_runs')) return new Response(JSON.stringify([{ id: 7 }]), { status: 201 });
     if (u.endsWith('/rest/v1/rpc/gddl_apply_run')) return opts.applyOk === false ? new Response(JSON.stringify({ message: opts.applyMessage ?? 'rechazada' }), { status: 400 }) : ok({ applied_levels: 2, reordered: 2 });
     if (u.startsWith('https://gdladder.com/api')) return HAPPY[u.replace('https://gdladder.com/api', '') as keyof typeof HAPPY]?.() ?? new Response('', { status: 404 });

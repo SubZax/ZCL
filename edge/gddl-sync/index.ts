@@ -30,10 +30,10 @@ export async function handle(req: Request, env: Env, fetchFn: typeof fetch = fet
         gddlGet: makeGddlGet(fetchFn, env.GDDL_KEY, sleep),
         now,
         loadLevels: async () => {
-          const r = await fetchFn(`${env.SB_URL}/rest/v1/levels?select=id,gd_id,name,difficulty,pos,aredl_pos,score_pos,gddl_rating,gddl_tier,gddl_name,gddl_showcase&order=pos.asc`, { headers: sbHeaders });
+          const r = await fetchFn(`${env.SB_URL}/rest/v1/levels?select=id,gd_id,name,difficulty,pos,aredl_pos,score_pos,moon_value,gddl_rating,gddl_tier,gddl_name,gddl_showcase&order=pos.asc`, { headers: sbHeaders });
           if (!r.ok) throw new SyncError('db_unavailable');
           return (await r.json()).map((x: any): ZclRow => ({ id: x.id, gd_id: String(x.gd_id ?? ''), name: x.name, difficulty: x.difficulty,
-            pos: x.pos, aredlPos: x.aredl_pos ?? null, score_pos: x.score_pos ?? null, gddl_rating: x.gddl_rating ?? null,
+            pos: x.pos, aredlPos: x.aredl_pos ?? null, score_pos: x.score_pos ?? null, moon_value: x.moon_value ?? null, gddl_rating: x.gddl_rating ?? null,
             gddl_tier: x.gddl_tier ?? null, gddl_name: x.gddl_name ?? null, gddl_showcase: x.gddl_showcase ?? null }));
         },
         loadCompletions: async () => {

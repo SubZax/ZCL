@@ -13,9 +13,9 @@ const store = (() => { try { const t = '__t'; localStorage.setItem(t, t); localS
 let S = (() => { try { return JSON.parse(store.getItem('sb') || 'null'); } catch { return null; } })(), DB = null, DBt = 0, loginError = '', PT = '', CL = {};
 const AUTH_URL = `${SB}/auth/v1/authorize?provider=discord&redirect_to=${encodeURIComponent(SITE)}`;
 const DIFFS = ['Auto', 'Easy', 'Normal', 'Hard', 'Harder', 'Insane', 'Easy Demon', 'Medium Demon', 'Hard Demon', 'Insane Demon', 'Extreme Demon'];
-// Lunas de Easy, Medium y Hard Demon (al 100%): curva entre ellos según su posición en la lista. El primero vale 65 y el último, 1. Misma regla en la base de datos (_level_moons).
+// Lunas de Easy, Medium y Hard Demon (al 100%): cada nivel tiene un valor fijo de lunas (levels.moon_value), asignado al ingresar a la lista. Ese valor no cambia cuando el nivel cambia de posición. Misma regla en la base de datos (_level_moons).
 const MOON_DIFFS = ['Easy Demon', 'Medium Demon', 'Hard Demon'];
-const moonMap = levels => { const e = levels.filter(l => MOON_DIFFS.includes(l.difficulty)).sort((a, b) => a.pos - b.pos || a.id - b.id), n = e.length; return new Map(e.map((l, i) => [l.id, n <= 1 ? 65 : Math.round(1 + 64 * Math.pow((n - 1 - i) / (n - 1), 1.5))])); };
+const moonMap = levels => new Map(levels.filter(l => MOON_DIFFS.includes(l.difficulty)).map(l => [l.id, l.moon_value ?? 0])); // valor fijo, no depende de la posición
 const DEMONS = DIFFS.slice(6); // dificultades de la lista única (Easy Demon → Extreme Demon)
 const REASONS = ['Hacks o cheats', 'Récord falso', 'Spam o flood', 'Insultos o acoso', 'Suplantación de identidad', 'Otro'];
 const YT = /^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//;

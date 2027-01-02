@@ -26,7 +26,12 @@ const OLD = load(OLD_PATH), NEW = load(NEW_PATH);
 
 // Datos antes (tal cual producción) y después (migración: ningún nivel marcado como Lista +)
 const before = snap.levels.map(l => ({ ...l })).sort((a, b) => a.pos - b.pos || a.id - b.id);
-const after = before.map(l => ({ ...l, plus: false }));
+// Tras la migración de lunas congeladas, cada E/M/H guarda el valor que la curva le asignó (moon_value).
+const frozen = new Map(); { // curva por posición de la migración (referencia independiente de app.js)
+  const e = before.filter(l => ['Easy Demon', 'Medium Demon', 'Hard Demon'].includes(l.difficulty)).sort((a, b) => a.pos - b.pos || a.id - b.id), n = e.length;
+  e.forEach((l, i) => frozen.set(l.id, n <= 1 ? 65 : Math.round(1 + 64 * Math.pow((n - 1 - i) / (n - 1), 1.5))));
+}
+const after = before.map(l => ({ ...l, plus: false, moon_value: frozen.get(l.id) ?? null }));
 const recs = snap.records;
 const dbBefore = { levels: before, records: recs, meta: [] }, dbAfter = { levels: after, records: recs, meta: [] };
 

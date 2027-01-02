@@ -13,6 +13,7 @@ export interface GddlResponse { status: number; json: unknown; }
 export interface ZclRow extends ZclLevel {
   name: string; score_pos: number | null; gddl_rating: number | null; gddl_tier: number | null;
   gddl_name: string | null; gddl_showcase: string | null;
+  moon_value: number | null;
 }
 export interface SyncDeps {
   gddlGet(path: string): Promise<GddlResponse>;   // GET únicamente
@@ -81,8 +82,8 @@ export async function runPreview(deps: SyncDeps, opts: SyncOptions) {
   const newPos = new Map(rows.map(r => [r.id, r.pos] as const));
   for (const m of plan.moves) newPos.set(m.id, m.to);
   const impact = playerImpact(completions,
-    rows.map(r => ({ id: r.id, pos: r.pos, difficulty: r.difficulty })),
-    rows.map(r => ({ id: r.id, pos: newPos.get(r.id)!, difficulty: r.difficulty })));
+    rows.map(r => ({ id: r.id, pos: r.pos, difficulty: r.difficulty, moon_value: r.moon_value })),
+    rows.map(r => ({ id: r.id, pos: newPos.get(r.id)!, difficulty: r.difficulty, moon_value: r.moon_value })));
   const payload = { expected_pos: plan.expected_pos, order_ids: plan.order_ids, catalog: [...catalog.tags.values()], updates: plan.updates.map(({ reps, ...u }) => u) };
   const summary = {
     checked: fetched.size, updated: plan.updates.length, moves: plan.moves.length,

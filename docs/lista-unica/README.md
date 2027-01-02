@@ -39,6 +39,8 @@ El frontend nuevo funciona antes y después de la migración: ignora `plus` y `c
 
 ## Curva de lunas (Easy, Medium y Hard Demon)
 
-Entre los niveles Easy, Medium y Hard Demon, ordenados por su posición en la lista, el primero vale **65 lunas** y el último **1**: `round(1 + 64 · ((n−k)/(n−1))^1.5)`. Extreme e Insane no dan lunas; los puntos no cambian. Se aplica en `app.js` (`moonMap`) y en la base de datos (`public._level_moons`, usada por `_player_standing` y los avisos de Discord). Migración: `docs/lista-unica/moon-curve.sql`.
+**Actualización:** las lunas ya no dependen de la posición. Cada nivel Easy, Medium y Hard Demon tiene un valor fijo en `levels.moon_value`, asignado al ingresar a la lista con la curva vigente (`round(1 + 64 · ((n−k)/(n−1))^1.5)`, de 65 a 1). Mover niveles o sincronizar GDDL no lo cambia. Ver `docs/lunas/`.
+
+Historia: la curva original por posición está en `docs/lista-unica/moon-curve.sql`. Extreme e Insane no dan lunas; los puntos no cambian.
 
 Valores actuales: Forsaken Neon 65 · Sakupen Egg 50 · Death Moon 36 · X 24 · Good Vibes 13 · Speed Racer 5 · The Lightning Road 1. Total de lunas de la comunidad: 362 (antes 29).
