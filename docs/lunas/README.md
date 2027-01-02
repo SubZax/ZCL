@@ -27,6 +27,8 @@ En producción hay **un único propietario** (`admins.is_owner`, 1 de 8 administ
 - Conceder `is_owner` a un segundo propietario (acción de administración, fuera del código).
 - Permitir la autoaprobación del único propietario (cambio de diseño; requiere decisión explícita).
 
+Consecuencia para la cancelación: la RPC `admin_cancel_moon_correction` exige `is_owner()` **y** ser quien la solicitó. Si el solicitante pierde `is_owner`, no puede cancelar su corrección pendiente; solo otro propietario puede rechazarla.
+
 ## Archivos
 
 | Archivo | Contenido |
@@ -48,11 +50,11 @@ En producción hay **un único propietario** (`admins.is_owner`, 1 de 8 administ
 
 | # | Archivo | Entorno | Nota |
 |---|---|---|---|
-| 1 | `docs/lista-unica/unify-single-list.sql` | Ya en producción (según documentación de lista única) | Su único `update` de datos (`plus = false`) no afecta a producción: no hay niveles `plus`. |
-| 2 | `docs/lista-unica/moon-curve.sql` | Definición de `_level_moons` coincide con producción por md5; no verificado como migración aplicada | Solo define funciones. |
+| 1 | `docs/lista-unica/unify-single-list.sql` | Aplicada en producción (`list_migrations`: `unify_single_list`) | Su único `update` de datos (`plus = false`) es no-op: no hay niveles `plus`. |
+| 2 | `docs/lista-unica/moon-curve.sql` | Aplicada en producción (`list_migrations`: `moon_curve_easy_medium_hard`); la definición de `_level_moons` coincide por md5 | Solo define funciones. Ejecutar con `-1`. |
 | 3 | `docs/gddl/migration_gddl_v4.sql` | Pendiente | Tiene su propia transacción; no envolver con `-1`. |
-| 4 | `docs/lunas/migration_moon_value.sql` | Pendiente | Transacción única. |
-| 5 | `docs/lunas/migration_moon_corrections.sql` | Pendiente | Transacción única. Requiere `admins.is_owner` (ya existe en producción). |
+| 4 | `docs/lunas/migration_moon_value.sql` | Pendiente | Transacción única. **Ejecutar con `psql -1`**: usa `LOCK TABLE`, que exige transacción explícita (sin `-1` falla). |
+| 5 | `docs/lunas/migration_moon_corrections.sql` | Pendiente | Transacción única. Requiere `admins.is_owner` (ya existe en producción). **Redefine `is_owner()`**: en producción tiene `search_path = 'public'` y EXECUTE para `anon`; aquí queda con `search_path = ''` y sin EXECUTE para `anon`. El cuerpo es el mismo y para `anon` (sin `auth.uid()`) devuelve false en ambos casos. |
 | 6 | `docs/lunas/migration_security_hardening.sql` | Pendiente | Transacción única. |
 | 7 | `docs/lunas/migration_admins_lectura.sql` | Pendiente | Transacción única. Ver consecuencia para visitantes anónimos abajo. |
 
@@ -119,7 +121,7 @@ python3 -m deno run --allow-read tools/moon_report.ts levels-current.json comple
 ## Consecuencia para visitantes anónimos (`migration_admins_lectura.sql`)
 
 - La política pública se sustituye por lectura para autenticados. Los visitantes sin sesión dejan de ver insignias de administrador. La web no falla: `anon` conserva el privilegio de tabla, y con RLS recibe cero filas. Quitar el privilegio sí rompería la carga pública.
-- La comprobación de propietario de la web (línea 125 de `app.js`) ya va autenticada.
+- La comprobación de propietario de la web (líneas 125–126 de `app.js`) ya va autenticada.
 
 ## Divergencias y pendientes
 

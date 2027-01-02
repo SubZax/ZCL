@@ -4,7 +4,7 @@ import { runPreview, makeGddlGet, SyncError, type SyncDeps, type ZclRow } from '
 import { handle } from '../index.ts';
 import { DEATH_MOON_JSON, ACROPOLIS_TAGS_JSON, CATALOG_JSON, ACROPOLIS_JSON, NO_TAGS } from './fixtures.ts';
 
-// Niveles ZCL de prueba (gd_id reales). Estado actual sin datos GDDL todavía.
+// Niveles ZCL de prueba. Los gd_id son datos de prueba (no validados contra la API en vivo). Sin datos GDDL todavía.
 const ROWS = (): ZclRow[] => [
   { id: 1, gd_id: '8660411', name: 'Death Moon', difficulty: 'Easy Demon', pos: 10, aredlPos: null, score_pos: null, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null, moon_value: null },
   { id: 2, gd_id: '5155022', name: 'Acropolis', difficulty: 'Insane Demon', pos: 11, aredlPos: null, score_pos: 1, gddl_rating: null, gddl_tier: null, gddl_name: null, gddl_showcase: null, moon_value: null },
